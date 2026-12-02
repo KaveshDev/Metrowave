@@ -1,0 +1,30 @@
+[package]
+name = "metrolist-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "metrolist-desktop"
+path = "src/main.rs"
+
+[dependencies]
+metrolist-settings = { path = "../metrolist-settings" }
+metrolist-db = { path = "../metrolist-db" }
+metrolist-innertube = { path = "../metrolist-innertube" }
+metrolist-lyrics = { path = "../metrolist-lyrics" }
+metrolist-media = { path = "../metrolist-media" }
+metrolist-integrations = { path = "../metrolist-integrations" }
+metrolist-win = { path = "../metrolist-win" }
+metrolist-core = { path = "../metrolist-core" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+iced = { workspace = true }
+wgpu = { workspace = true }
+futures-util = { workspace = true }
+image = { workspace = true }
+material-colors = { workspace = true }
+reqwest = { workspace = true }
+urlencoding = { workspace = true }

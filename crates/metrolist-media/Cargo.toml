@@ -1,0 +1,23 @@
+[package]
+name = "metrolist-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+metrolist-settings = { path = "../metrolist-settings" }
+metrolist-db = { path = "../metrolist-db" }
+metrolist-innertube = { path = "../metrolist-innertube" }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+urlencoding = { workspace = true }
+sha2 = { workspace = true }
+symphonia = { workspace = true }
+symphonia-opus = { workspace = true }
+cpal = { workspace = true }
+rubato = { workspace = true }

@@ -1,0 +1,8 @@
+/target/
+/metrolist-ref/
+/rust/research/refs/
+**/*.rs.bk
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
