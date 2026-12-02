@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1017"/>
+      <stop offset="55%" stop-color="#141824"/>
+      <stop offset="100%" stop-color="#191d2e"/>
+    </linearGradient>
+    <linearGradient id="wave1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.0"/>
+      <stop offset="35%" stop-color="#818cf8" stop-opacity="0.55"/>
+      <stop offset="70%" stop-color="#22d3ee" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="wave2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.0"/>
+      <stop offset="40%" stop-color="#a855f7" stop-opacity="0.4"/>
+      <stop offset="75%" stop-color="#60a5fa" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="iconBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" rx="24" fill="url(#bg)"/>
+
+  <path d="M 0 295 Q 220 220 440 285 T 880 265 T 1200 290" fill="none" stroke="url(#wave1)" stroke-width="4"/>
+  <path d="M 0 325 Q 260 365 520 300 T 960 320 T 1200 275" fill="none" stroke="url(#wave2)" stroke-width="3"/>
+  <path d="M 0 260 Q 300 190 600 250 T 1200 230" fill="none" stroke="url(#wave2)" stroke-width="2" opacity="0.5"/>
+
+  <g transform="translate(275, 130)">
+    <rect width="140" height="140" rx="34" fill="url(#iconBg)"/>
+    <path d="M 42 86 L 42 54 M 58 96 L 58 44 M 74 88 L 74 52 M 90 98 L 90 42 M 106 82 L 106 58"
+          stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  </g>
+
+  <text x="450" y="210" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="82" font-weight="700" fill="#f8fafc" letter-spacing="-1.5">Metrowave</text>
+  <text x="454" y="254" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="24" font-weight="400" fill="#94a3b8">Native Windows YouTube Music client in Rust</text>
+</svg>
