@@ -6,9 +6,9 @@
 
 **A Material Design YouTube Music client for Windows, written in Rust.**
 
-[![Release](https://img.shields.io/github/v/release/kaveshplyer123-source/Metrowave?style=for-the-badge&color=0284c7)](https://github.com/kaveshplyer123-source/Metrowave/releases)
-[![License](https://img.shields.io/badge/LICENSE-GPL--3.0-ea580c?style=for-the-badge)](https://github.com/kaveshplyer123-source/Metrowave)
-[![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-4f46e5?style=for-the-badge)](https://github.com/kaveshplyer123-source/Metrowave/releases)
+[![Release](https://img.shields.io/github/v/release/KaveshDev/Metrowave?style=for-the-badge&color=0284c7)](https://github.com/KaveshDev/Metrowave/releases)
+[![License](https://img.shields.io/badge/LICENSE-GPL--3.0-ea580c?style=for-the-badge)](https://github.com/KaveshDev/Metrowave)
+[![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-4f46e5?style=for-the-badge)](https://github.com/KaveshDev/Metrowave/releases)
 [![Rust](https://img.shields.io/badge/BUILT%20WITH-RUST-16a34a?style=for-the-badge)](https://www.rust-lang.org/)
 
 </div>
@@ -35,7 +35,7 @@
 
 <h2 align="center">Download</h2>
 
-Grab the latest Windows build from the [Releases](https://github.com/kaveshplyer123-source/Metrowave/releases) page.
+Grab the latest Windows build from the [Releases](https://github.com/KaveshDev/Metrowave/releases) page.
 
 <h2 align="center">Building from Source</h2>
 
@@ -47,5 +47,5 @@ cargo build --release -p metrolist-desktop
 
 <h2 align="center">Credits</h2>
 
-- Created and maintained solo by [Kavesh](https://github.com/kaveshplyer123-source)
+- Created and maintained solo by [Kavesh](https://github.com/KaveshDev)
 - [Metrolist](https://github.com/metrolistgroup/metrolist) for the original app, features, and Material 3 design
