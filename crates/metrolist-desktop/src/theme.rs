@@ -35,6 +35,7 @@ pub struct MetroColors {
     pub outline: Color,
     pub outline_variant: Color,
     pub error: Color,
+    #[allow(dead_code)]
     pub is_dark: bool,
 }
 

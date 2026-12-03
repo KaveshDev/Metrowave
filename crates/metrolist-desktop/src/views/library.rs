@@ -21,8 +21,8 @@ use crate::theme::{
 };
 use crate::views::home_explore::{view_home_section, view_search_items_list, view_yt_item_card};
 use crate::widgets::{
-    cover_art_widget, equalizer_bars_widget, format_duration_secs, loading_indicator_row,
-    loading_spinner,
+    cover_art_widget, ellipsize, equalizer_bars_widget, format_duration_secs,
+    loading_indicator_row, loading_spinner,
 };
 
 pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -93,37 +93,36 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
             (
                 AutoPlaylistKind::Liked,
                 "Liked Songs",
-                assets::COVER_LIKED_WEBP,
+                assets::cover_liked_handle(),
             ),
             (
                 AutoPlaylistKind::Downloaded,
                 "Downloaded",
-                assets::COVER_DOWNLOADED_WEBP,
+                assets::cover_downloaded_handle(),
             ),
             (
                 AutoPlaylistKind::Cached,
                 "Cached Songs",
-                assets::COVER_CACHED_WEBP,
+                assets::cover_cached_handle(),
             ),
             (
                 AutoPlaylistKind::Top50,
                 "Most Played",
-                assets::COVER_TOP100_WEBP,
+                assets::cover_top100_handle(),
             ),
             (
                 AutoPlaylistKind::Uploaded,
                 "Uploaded",
-                assets::COVER_UPLOADED_WEBP,
+                assets::cover_uploaded_handle(),
             ),
             (
                 AutoPlaylistKind::EpisodesForLater,
                 "Episodes for Later",
-                assets::COVER_EPISODES_WEBP,
+                assets::cover_episodes_handle(),
             ),
         ];
         let mut auto_row = Row::new().spacing(12);
-        for (kind, title, cover) in autos {
-            let h = image::Handle::from_bytes(cover);
+        for (kind, title, h) in autos {
             auto_row = auto_row.push(
                 container(
                     mouse_area(
@@ -138,7 +137,14 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
                             .height(Length::Fixed(128.0))
                             .clip(true)
                             .style(surface_container_style(c.surface_container_high, 12.0)),
-                            text(title).size(13).color(c.on_surface),
+                            container(
+                                text(title)
+                                    .size(13)
+                                    .wrapping(text::Wrapping::None)
+                                    .color(c.on_surface),
+                            )
+                            .width(Length::Fixed(128.0))
+                            .clip(true),
                         ]
                         .spacing(6),
                     )
@@ -157,7 +163,7 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
                 mouse_area(
                     column![
                         container(
-                            image(image::Handle::from_bytes(assets::COVER_PODCASTS_WEBP))
+                            image(assets::cover_podcasts_handle())
                                 .width(Length::Fixed(128.0))
                                 .height(Length::Fixed(128.0))
                                 .content_fit(iced::ContentFit::Cover),
@@ -756,7 +762,7 @@ pub fn view_auto_playlist<'a>(
     c: &MetroColors,
     kind: AutoPlaylistKind,
 ) -> Element<'a, Message> {
-    let (title, cover, songs): (&str, &[u8], Vec<SongItem>) = match kind {
+    let (title, cover_handle, songs): (&str, image::Handle, Vec<SongItem>) = match kind {
         AutoPlaylistKind::Liked => {
             let list = state
                 .ctrl
@@ -766,7 +772,7 @@ pub fn view_auto_playlist<'a>(
                 .iter()
                 .map(metrolist_core::AppController::song_item_from_db)
                 .collect();
-            ("Liked Songs", assets::COVER_LIKED_WEBP, list)
+            ("Liked Songs", assets::cover_liked_handle(), list)
         }
         AutoPlaylistKind::Downloaded => {
             let list = state
@@ -779,7 +785,7 @@ pub fn view_auto_playlist<'a>(
                 .iter()
                 .map(metrolist_core::AppController::song_item_from_db)
                 .collect();
-            ("Downloaded Songs", assets::COVER_DOWNLOADED_WEBP, list)
+            ("Downloaded Songs", assets::cover_downloaded_handle(), list)
         }
         AutoPlaylistKind::Cached => {
             let list = state
@@ -818,7 +824,7 @@ pub fn view_auto_playlist<'a>(
                     podcast_id: None,
                 })
                 .collect();
-            ("Cached Songs", assets::COVER_CACHED_WEBP, list)
+            ("Cached Songs", assets::cover_cached_handle(), list)
         }
         AutoPlaylistKind::Uploaded => {
             let list = state
@@ -827,7 +833,7 @@ pub fn view_auto_playlist<'a>(
                 .filter(|s| s.song.is_uploaded)
                 .map(metrolist_core::AppController::song_item_from_db)
                 .collect();
-            ("Uploaded Music", assets::COVER_UPLOADED_WEBP, list)
+            ("Uploaded Music", assets::cover_uploaded_handle(), list)
         }
         AutoPlaylistKind::Top50 => {
             let mut sorted = state.lib_songs.clone();
@@ -837,7 +843,7 @@ pub fn view_auto_playlist<'a>(
                 .take(50)
                 .map(metrolist_core::AppController::song_item_from_db)
                 .collect();
-            ("Most Played Top 50", assets::COVER_TOP100_WEBP, list)
+            ("Most Played Top 50", assets::cover_top100_handle(), list)
         }
         AutoPlaylistKind::EpisodesForLater => {
             let list = state
@@ -846,11 +852,11 @@ pub fn view_auto_playlist<'a>(
                 .filter(|s| s.song.is_episode)
                 .map(metrolist_core::AppController::song_item_from_db)
                 .collect();
-            ("Episodes for Later", assets::COVER_EPISODES_WEBP, list)
+            ("Episodes for Later", assets::cover_episodes_handle(), list)
         }
     };
 
-    let thumb = Some(image::Handle::from_bytes(cover));
+    let thumb = Some(cover_handle);
     let sub = format!("{} tracks", songs.len());
     let mut col = Column::new().spacing(14).padding([4, 8]);
     col = col.push(detail_header(c, thumb, title, &sub, songs.clone(), None));
@@ -1029,14 +1035,14 @@ pub fn song_rows_list<'a>(
 
         let mut text_col = Column::new().spacing(2).width(Length::Fill);
         text_col = text_col.push(
-            text(display_title.clone())
+            text(ellipsize(&display_title, 72))
                 .size(14)
                 .wrapping(text::Wrapping::None)
                 .color(if is_current { c.primary } else { c.on_surface }),
         );
         if !artists.is_empty() {
             text_col = text_col.push(
-                text(artists)
+                text(ellipsize(&artists, 72))
                     .size(12)
                     .wrapping(text::Wrapping::None)
                     .color(c.on_surface_variant),
@@ -1050,7 +1056,7 @@ pub fn song_rows_list<'a>(
         if show_cover {
             play_row = play_row.push(cover_art_widget(thumb, 42.0, 8.0, &display_title, c));
         }
-        play_row = play_row.push(text_col);
+        play_row = play_row.push(container(text_col).width(Length::Fill).clip(true));
         if !dur.is_empty() {
             play_row = play_row.push(text(dur).size(12).color(c.on_surface_variant));
         }

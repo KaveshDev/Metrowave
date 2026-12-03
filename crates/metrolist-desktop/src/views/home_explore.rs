@@ -11,7 +11,9 @@ use crate::theme::{
     MetroColors, filled_btn, ghost_btn, outlined_card_style, surface_container_style,
     thin_scrollable_style, tonal_btn,
 };
-use crate::widgets::{cover_art_widget, format_duration_secs, loading_indicator_row, pill_badge};
+use crate::widgets::{
+    cover_art_widget, ellipsize, format_duration_secs, loading_indicator_row, pill_badge,
+};
 
 pub fn view_home<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
     let mut col = Column::new().spacing(18).padding([4, 8]);
@@ -89,13 +91,25 @@ pub fn view_home<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a,
                         mouse_area(
                             column![
                                 cover_art_widget(thumb, 118.0, 12.0, &item.title, c),
-                                text(&item.title).size(13).color(c.on_surface),
-                                text(item.subtitle.as_deref().unwrap_or(""))
-                                    .size(11)
-                                    .color(c.on_surface_variant),
+                                container(
+                                    text(ellipsize(&item.title, 18))
+                                        .size(13)
+                                        .wrapping(text::Wrapping::None)
+                                        .color(c.on_surface),
+                                )
+                                .width(Length::Fixed(118.0))
+                                .clip(true),
+                                container(
+                                    text(ellipsize(item.subtitle.as_deref().unwrap_or(""), 22))
+                                        .size(11)
+                                        .wrapping(text::Wrapping::None)
+                                        .color(c.on_surface_variant),
+                                )
+                                .width(Length::Fixed(118.0))
+                                .clip(true),
                             ]
                             .spacing(6)
-                            .max_width(126.0),
+                            .width(Length::Fixed(126.0)),
                         )
                         .on_press(Message::Navigate(nav_msg)),
                         button(text("Unpin").size(10).color(c.on_surface_variant))
@@ -262,11 +276,14 @@ pub fn view_browse_pill_card<'a>(
                 ..Default::default()
             }),
             Space::new().width(Length::Fixed(10.0)),
-            text(&b.title)
-                .size(13)
-                .wrapping(text::Wrapping::None)
-                .color(fg),
-            Space::new().width(Length::Fill),
+            container(
+                text(ellipsize(&b.title, 28))
+                    .size(13)
+                    .wrapping(text::Wrapping::None)
+                    .color(fg),
+            )
+            .width(Length::Fill)
+            .clip(true),
             render_icon(Icon::Forward, 15.0, c.on_surface_variant),
         ]
         .align_y(Alignment::Center),
@@ -421,14 +438,22 @@ pub fn view_yt_item_card<'a>(
             mouse_area(
                 column![
                     cover_art_widget(thumb, 140.0, art_radius, &title, c),
-                    text(title)
-                        .size(13)
-                        .wrapping(text::Wrapping::None)
-                        .color(c.on_surface),
-                    text(subtitle)
-                        .size(11)
-                        .wrapping(text::Wrapping::None)
-                        .color(c.on_surface_variant),
+                    container(
+                        text(ellipsize(&title, 20))
+                            .size(13)
+                            .wrapping(text::Wrapping::None)
+                            .color(c.on_surface),
+                    )
+                    .width(Length::Fixed(140.0))
+                    .clip(true),
+                    container(
+                        text(ellipsize(&subtitle, 23))
+                            .size(11)
+                            .wrapping(text::Wrapping::None)
+                            .color(c.on_surface_variant),
+                    )
+                    .width(Length::Fixed(140.0))
+                    .clip(true),
                 ]
                 .spacing(6)
                 .width(Length::Fixed(140.0)),
@@ -743,7 +768,7 @@ pub fn view_search_items_list_owned<'a>(
                 let dur = s.duration.map(format_duration_secs).unwrap_or_default();
                 let mut title_row = Row::new().spacing(8).align_y(Alignment::Center);
                 title_row = title_row.push(
-                    text(s.title.clone())
+                    text(ellipsize(&s.title, 68))
                         .size(14)
                         .wrapping(text::Wrapping::None)
                         .color(c.on_surface),
@@ -761,7 +786,7 @@ pub fn view_search_items_list_owned<'a>(
                 }
 
                 let mut text_col = Column::new().spacing(2).width(Length::Fill);
-                text_col = text_col.push(title_row);
+                text_col = text_col.push(container(title_row).width(Length::Fill).clip(true));
 
                 let mut sub_row = Row::new().spacing(6).align_y(Alignment::Center);
                 if !artists.is_empty() {
@@ -824,7 +849,7 @@ pub fn view_search_items_list_owned<'a>(
                             .color(c.on_surface_variant),
                     );
                 }
-                text_col = text_col.push(sub_row);
+                text_col = text_col.push(container(sub_row).width(Length::Fill).clip(true));
 
                 let heading_str = heading.to_string();
                 let s_next = s_clone.clone();
@@ -838,7 +863,7 @@ pub fn view_search_items_list_owned<'a>(
                                 row![
                                     cover_art_widget(thumb, 46.0, 8.0, &s.title, c),
                                     Space::new().width(Length::Fixed(12.0)),
-                                    text_col,
+                                    container(text_col).width(Length::Fill).clip(true),
                                     text(dur).size(12).color(c.on_surface_variant),
                                 ]
                                 .align_y(Alignment::Center)

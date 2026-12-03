@@ -243,7 +243,7 @@ pub fn view_wrapped<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
     container(
         column![
             row![
-                text("Metrolist Wrapped")
+                text("Metrowave Wrapped")
                     .size(28)
                     .color(c.on_primary_container),
                 Space::new().width(Length::Fill),

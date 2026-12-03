@@ -462,18 +462,22 @@ fn view_queue_list_content<'a>(
                         row![
                             q_lead,
                             Space::new().width(Length::Fixed(8.0)),
-                            column![
-                                text(&entry.song.title)
-                                    .size(13)
-                                    .wrapping(text::Wrapping::None)
-                                    .color(if active { c.primary } else { fg }),
-                                text(artists)
-                                    .size(11)
-                                    .wrapping(text::Wrapping::None)
-                                    .color(fg_muted),
-                            ]
-                            .spacing(2)
-                            .width(Length::Fill),
+                            container(
+                                column![
+                                    text(crate::widgets::ellipsize(&entry.song.title, 34))
+                                        .size(13)
+                                        .wrapping(text::Wrapping::None)
+                                        .color(if active { c.primary } else { fg }),
+                                    text(crate::widgets::ellipsize(&artists, 36))
+                                        .size(11)
+                                        .wrapping(text::Wrapping::None)
+                                        .color(fg_muted),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                            )
+                            .width(Length::Fill)
+                            .clip(true),
                         ]
                         .align_y(Alignment::Center)
                         .width(Length::Fill),

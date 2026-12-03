@@ -1,13 +1,9 @@
 use std::sync::OnceLock;
 
-pub const APP_ICO: &[u8] =
-    include_bytes!("../../../metrolist-ref/desktopApp/src/desktopMain/resources/logo.ico");
-pub const APP_LOGO_PNG: &[u8] =
-    include_bytes!("../../../metrolist-ref/desktopApp/src/desktopMain/resources/logo.png");
-pub const APP_LOGO_DARK_PNG: &[u8] =
-    include_bytes!("../../../metrolist-ref/desktopApp/src/desktopMain/resources/logo_dark.png");
-pub const APP_LOGO_SVG: &[u8] =
-    include_bytes!("../../../metrolist-ref/desktopApp/src/desktopMain/resources/logo.svg");
+use iced::widget::image::Handle as ImageHandle;
+
+pub const APP_ICO: &[u8] = include_bytes!("../../../assets/metrowave.ico");
+pub const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/metrowave-logo.png");
 
 pub const THUMB_PREV_ICO: &[u8] =
     include_bytes!("../../../metrolist-ref/desktopApp/src/jvmMain/resources/previous.ico");
@@ -55,5 +51,69 @@ pub fn app_logo_rgba() -> (Vec<u8>, u32, u32) {
             }
             (vec![0xff; 16 * 16 * 4], 16, 16)
         })
+        .clone()
+}
+
+/// Decodes an image and downscales it to `max_dim` so GPU textures stay tiny and crisp.
+pub fn decode_resized_handle(bytes: &[u8], max_dim: u32) -> ImageHandle {
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let thumb = if img.width() > max_dim || img.height() > max_dim {
+            img.thumbnail(max_dim, max_dim)
+        } else {
+            img
+        };
+        let rgba = thumb.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        return ImageHandle::from_rgba(w.max(1), h.max(1), rgba.into_raw());
+    }
+    ImageHandle::from_bytes(bytes.to_vec())
+}
+
+pub fn app_logo_handle() -> ImageHandle {
+    static HANDLE: OnceLock<ImageHandle> = OnceLock::new();
+    HANDLE
+        .get_or_init(|| decode_resized_handle(APP_LOGO_PNG, 64))
+        .clone()
+}
+
+pub fn cover_liked_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_LIKED_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_downloaded_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_DOWNLOADED_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_cached_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_CACHED_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_uploaded_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_UPLOADED_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_top100_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_TOP100_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_podcasts_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_PODCASTS_WEBP, 192))
+        .clone()
+}
+
+pub fn cover_episodes_handle() -> ImageHandle {
+    static H: OnceLock<ImageHandle> = OnceLock::new();
+    H.get_or_init(|| decode_resized_handle(COVER_EPISODES_WEBP, 192))
         .clone()
 }

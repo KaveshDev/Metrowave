@@ -43,7 +43,7 @@ pub struct TaskbarThumbState {
     pub progress: Option<f32>,
 }
 
-/// Applies DWM dark/light frame hint, Windows 11 rounded corners, and 1 px frame extension.
+/// Applies DWM dark/light frame hint, Windows 11 rounded corners, and 1 px frame extension on window creation.
 pub fn apply_dwm_frame_styling(hwnd_raw: isize, dark: bool) -> Result<()> {
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     let dark_val: i32 = if dark { 1 } else { 0 };
@@ -69,6 +69,21 @@ pub fn apply_dwm_frame_styling(hwnd_raw: isize, dark: bool) -> Result<()> {
             std::mem::size_of::<u32>() as u32,
         );
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+    Ok(())
+}
+
+/// Updates DWM immersive dark mode without re-extending client frame margins (avoids titlebar flicker).
+pub fn update_dwm_dark_mode(hwnd_raw: isize, dark: bool) -> Result<()> {
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let dark_val: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
     }
     Ok(())
 }

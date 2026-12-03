@@ -521,7 +521,7 @@ pub fn view_device_connect_modal<'a>(
     let mut list = Column::new().spacing(8);
     if state.dc_peers.is_empty() {
         list = list.push(
-            text("No Metrolist Device Connect peers discovered on local network yet.")
+            text("No Metrowave Device Connect peers discovered on local network yet.")
                 .size(13)
                 .color(c.on_surface_variant),
         );
@@ -787,10 +787,10 @@ pub fn view_onboarding_modal<'a>(
     c: &MetroColors,
 ) -> Element<'a, Message> {
     let body = column![
-        text("Welcome to Metrolist for Windows")
+        text("Welcome to Metrowave for Windows")
             .size(16)
             .color(c.on_surface),
-        text("Stream music from YouTube Music, organize local audio folders, customize dynamic Material You themes, and tune playback with the 10-band parametric equalizer.")
+        text("Stream music from YouTube Music, organize local audio folders, customize dynamic Material You themes, and tune playback with the 12-band parametric equalizer.")
             .size(13)
             .color(c.on_surface_variant),
         row![
@@ -808,7 +808,7 @@ pub fn view_onboarding_modal<'a>(
     ]
     .spacing(16);
 
-    modal_shell(c, "Metrolist", 480.0, body.into())
+    modal_shell(c, "Metrowave", 480.0, body.into())
 }
 
 pub fn view_metadata_editor_modal<'a>(

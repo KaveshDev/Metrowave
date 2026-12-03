@@ -138,7 +138,7 @@ impl AppController {
         let player = Arc::new(MusicPlayer::new());
 
         let song_cache = SongCacheManager::new(Arc::clone(&db), paths.audio_cache_dir())?;
-        let image_cache = ImageCacheManager::new(paths.image_cache_dir(), http.clone(), 256)?;
+        let image_cache = ImageCacheManager::new(paths.image_cache_dir(), http.clone(), 48)?;
         let downloads = DownloadManager::new(Arc::clone(&db), paths.downloads_dir(), 3)?;
 
         let queue_file = paths.state_dir.join("persisted_queue.json");

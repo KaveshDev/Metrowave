@@ -17,6 +17,21 @@ pub fn format_duration_ms(ms: i64) -> String {
     format_duration_secs(total_secs)
 }
 
+/// Truncates a single-line UI label safely on Unicode scalar boundaries with `"..."`.
+pub fn ellipsize(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let trimmed: String = prefix
+            .chars()
+            .take(max_chars.saturating_sub(3).max(1))
+            .collect();
+        format!("{}...", trimmed.trim_end())
+    } else {
+        prefix
+    }
+}
+
 pub fn format_duration_secs(secs: i64) -> String {
     let secs = secs.max(0);
     let h = secs / 3600;

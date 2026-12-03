@@ -20,7 +20,7 @@ pub fn view_miniplayer_window<'a>(state: &'a DesktopAppState) -> Element<'a, Mes
                 .filter(|t| !t.is_empty())
                 .or(Some(&s.title))
         })
-        .unwrap_or("Metrolist Miniplayer");
+        .unwrap_or("Metrowave Miniplayer");
     let artist = song
         .map(|s| {
             s.artists

@@ -29,5 +29,5 @@ pub use webview::{
 };
 pub use window_frame::{
     TaskbarCommand, TaskbarIcons, TaskbarThumbState, WindowsTaskbarController,
-    apply_dwm_frame_styling, set_window_ico,
+    apply_dwm_frame_styling, set_window_ico, update_dwm_dark_mode,
 };

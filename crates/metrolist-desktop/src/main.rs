@@ -9,7 +9,7 @@ mod theme;
 mod views;
 mod widgets;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,7 +77,7 @@ use metrolist_win::tray::{AppTray, TrayCommand};
 use metrolist_win::webview::{WebLoginTarget, open_login_dialog};
 use metrolist_win::window_frame::{
     TaskbarCommand, TaskbarIcons, TaskbarThumbState, WindowsTaskbarController,
-    apply_dwm_frame_styling, set_window_ico,
+    apply_dwm_frame_styling, set_window_ico, update_dwm_dark_mode,
 };
 
 use crate::shader_bg::PreblurredArtwork;
@@ -87,7 +87,7 @@ use crate::state::{
     RightPanelMode, SettingsPageId, StatsRange, browse_cache_key, song_thumbnail_url,
 };
 
-const APP_AUMID: &str = "com.metrolist.desktop";
+const APP_AUMID: &str = "com.kavesh.metrowave";
 const DEFAULT_LASTFM_API_KEY: &str = "5c733c18987b84efaa99a014d7c13224";
 const DEFAULT_LASTFM_SECRET: &str = "f51e4369e4a1241c587a246bc06d62e9";
 
@@ -124,6 +124,8 @@ struct RuntimeHandles {
     last_smtc_update: Instant,
     last_cover_extract_song: Option<String>,
     last_lyrics_song: Option<String>,
+    last_dwm_dark: Option<bool>,
+    last_tray_tooltip: Mutex<Option<String>>,
 }
 
 mod mpsc_unbounded {
@@ -144,10 +146,10 @@ fn main() -> iced::Result {
     let paths = AppPaths::resolve();
     let _ = paths.ensure_dirs();
     let _ = set_process_aumid(APP_AUMID);
-    let _ = register_windows_identity(APP_AUMID, "Metrolist", None);
+    let _ = register_windows_identity(APP_AUMID, "Metrowave", None);
     if let Ok(exe) = std::env::current_exe() {
-        let _ = register_uri_scheme("metrolist", "Metrolist Music Protocol", &exe);
-        let _ = register_uri_scheme("metrolist-auth", "Metrolist Auth Callback", &exe);
+        let _ = register_uri_scheme("metrolist", "Metrowave Music Protocol", &exe);
+        let _ = register_uri_scheme("metrolist-auth", "Metrowave Auth Callback", &exe);
     }
 
     let (restore_tx, restore_rx) = mpsc_unbounded::channel::<Option<String>>();
@@ -225,7 +227,7 @@ fn boot_app(
 
     let (tray_tx, tray_rx) = mpsc_unbounded::channel::<TrayCommand>();
     let (rgba, iw, ih) = assets::app_logo_rgba();
-    let tray = AppTray::create(rgba, iw, ih, "Metrolist", tray_tx).ok();
+    let tray = AppTray::create(rgba, iw, ih, "Metrowave", tray_tx).ok();
 
     let (smtc_tx, smtc_rx) = mpsc_unbounded::channel::<SmtcButtonEvent>();
     let smtc = WindowsSmtcController::start(smtc_tx).ok();
@@ -273,6 +275,7 @@ fn boot_app(
         previous_preblurred: None,
         artwork_crossfade: 1.0,
         cover_handles: HashMap::new(),
+        cover_order: VecDeque::new(),
         pending_cover_fetches: HashSet::new(),
         custom_seed_input: custom_seed_hex,
         slider_phase: 0.0,
@@ -427,6 +430,8 @@ fn boot_app(
         last_smtc_update: Instant::now(),
         last_cover_extract_song: None,
         last_lyrics_song: None,
+        last_dwm_dark: Some(state.active_scheme.is_dark),
+        last_tray_tooltip: Mutex::new(None),
     };
 
     let mut app = DesktopApp { state, rt };
@@ -495,14 +500,14 @@ impl DesktopApp {
     fn title(&self, id: window::Id) -> String {
         if Some(id) == self.state.mini_window {
             if let Some(s) = self.state.current_song() {
-                return format!("{} - Metrolist Mini", s.title);
+                return format!("{} - Metrowave Mini", s.title);
             }
-            return "Metrolist Miniplayer".into();
+            return "Metrowave Miniplayer".into();
         }
         if let Some(s) = self.state.current_song() {
-            format!("{} - Metrolist", s.title)
+            format!("{} - Metrowave", s.title)
         } else {
-            "Metrolist".into()
+            "Metrowave".into()
         }
     }
 
@@ -513,8 +518,10 @@ impl DesktopApp {
     fn subscription(&self) -> Subscription<Message> {
         let ticker = if self.state.has_active_animations() {
             window::frames().map(|_| Message::Tick)
+        } else if self.state.is_steady_playing() {
+            iced::time::every(Duration::from_millis(125)).map(|_| Message::Tick)
         } else {
-            iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick)
+            iced::time::every(Duration::from_millis(400)).map(|_| Message::Tick)
         };
         Subscription::batch([
             ticker,
@@ -1041,15 +1048,35 @@ impl DesktopApp {
                 self.state.account_info = acc;
                 self.fetch_missing_covers(urls)
             }
-            Message::CoverFetched(url, bytes) => {
+            Message::CoverFetched(url, handle, is_ready) => {
                 self.state.pending_cover_fetches.remove(&url);
-                let handle = ImageHandle::from_bytes(bytes.clone());
-                self.state.cover_handles.insert(url.clone(), handle);
+                if is_ready {
+                    self.state.insert_cover_handle(url.clone(), handle);
+                }
 
-                if let Some(cur) = self.state.current_song()
+                if is_ready
+                    && let Some(cur) = self.state.current_song()
                     && song_thumbnail_url(cur).as_deref() == Some(url.as_str())
                 {
-                    return self.apply_cover_art_effects(&url, &bytes);
+                    return self.spawn_cover_art_effects(url);
+                }
+                Task::none()
+            }
+            Message::CoverEffectsReady {
+                url,
+                seed,
+                preblurred,
+            } => {
+                if self.rt.last_cover_extract_song.as_deref() == Some(url.as_str()) {
+                    if let Some(s) = seed {
+                        self.state.dynamic_seed_argb = Some(s);
+                        self.refresh_theme_and_dwm();
+                    }
+                    if let Some(pre) = preblurred {
+                        self.state.previous_preblurred = self.state.current_preblurred.take();
+                        self.state.current_preblurred = Some(pre);
+                        self.state.artwork_crossfade = 0.0;
+                    }
                 }
                 Task::none()
             }
@@ -1974,6 +2001,7 @@ impl DesktopApp {
             Message::ClearImageCache => {
                 self.state.ctrl.image_cache.clear();
                 self.state.cover_handles.clear();
+                self.state.cover_order.clear();
                 self.state.push_toast("Cleared image cache");
                 Task::none()
             }
@@ -3440,8 +3468,8 @@ impl DesktopApp {
         tasks.push(self.fetch_lyrics_task(song.clone()));
 
         if let Some(thumb) = song_thumbnail_url(&song) {
-            if let Some(bytes) = self.state.ctrl.image_cache.get_cached(&thumb) {
-                tasks.push(self.apply_cover_art_effects(&thumb, &bytes));
+            if self.state.cover_handles.contains_key(&thumb) {
+                tasks.push(self.spawn_cover_art_effects(thumb));
             } else {
                 tasks.push(self.fetch_missing_covers(vec![thumb]));
             }
@@ -3501,8 +3529,12 @@ impl DesktopApp {
     }
 
     fn fetch_missing_covers(&mut self, urls: Vec<String>) -> Task<Message> {
+        static COVER_SEMAPHORE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+        let sem =
+            Arc::clone(COVER_SEMAPHORE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(6))));
         let mut tasks = Vec::new();
-        for url in urls.into_iter().take(48) {
+        for url in urls.into_iter().take(24) {
             if url.is_empty()
                 || self.state.cover_handles.contains_key(&url)
                 || self.state.pending_cover_fetches.contains(&url)
@@ -3511,15 +3543,21 @@ impl DesktopApp {
             }
             self.state.pending_cover_fetches.insert(url.clone());
             let ctrl = Arc::clone(&self.state.ctrl);
+            let permit_sem = Arc::clone(&sem);
             tasks.push(Task::perform(
                 async move {
-                    let bytes = ctrl.image_cache.fetch_or_get(&url).await;
-                    (url, bytes)
+                    let _permit = permit_sem.acquire().await;
+                    let Some(bytes) = ctrl.image_cache.fetch_or_get(&url).await else {
+                        return (url, ImageHandle::from_bytes(Vec::new()), false);
+                    };
+                    let handle = tokio::task::spawn_blocking(move || {
+                        assets::decode_resized_handle(&bytes, 160)
+                    })
+                    .await
+                    .unwrap_or_else(|_| ImageHandle::from_bytes(Vec::new()));
+                    (url, handle, true)
                 },
-                |(u, b_opt)| match b_opt {
-                    Some(bytes) => Message::CoverFetched(u, bytes),
-                    None => Message::Noop,
-                },
+                |(u, handle, ok)| Message::CoverFetched(u, handle, ok),
             ));
         }
         if tasks.is_empty() {
@@ -3529,30 +3567,47 @@ impl DesktopApp {
         }
     }
 
-    fn apply_cover_art_effects(&mut self, url: &str, bytes: &[u8]) -> Task<Message> {
-        if self.rt.last_cover_extract_song.as_deref() == Some(url) {
+    fn spawn_cover_art_effects(&mut self, url: String) -> Task<Message> {
+        if self.rt.last_cover_extract_song.as_deref() == Some(url.as_str()) {
             return Task::none();
         }
-        self.rt.last_cover_extract_song = Some(url.to_string());
-
-        if let Some(seed) = metrolist_core::extract_seed_color_from_image_bytes(bytes) {
-            self.state.dynamic_seed_argb = Some(seed);
-            self.refresh_theme_and_dwm();
-        }
-        let u_owned = url.to_string();
-        let b_owned = bytes.to_vec();
-        if let Some(pre) = PreblurredArtwork::from_encoded_bytes(u_owned, &b_owned) {
-            self.state.previous_preblurred = self.state.current_preblurred.take();
-            self.state.current_preblurred = Some(pre);
-            self.state.artwork_crossfade = 0.0;
-        }
-        Task::none()
+        self.rt.last_cover_extract_song = Some(url.clone());
+        let ctrl = Arc::clone(&self.state.ctrl);
+        Task::perform(
+            async move {
+                let bytes_opt = ctrl.image_cache.fetch_or_get(&url).await;
+                let (seed, preblurred) = match bytes_opt {
+                    Some(bytes) => {
+                        let url_clone = url.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let seed = metrolist_core::extract_seed_color_from_image_bytes(&bytes);
+                            let preblurred =
+                                PreblurredArtwork::from_encoded_bytes(url_clone, &bytes);
+                            (seed, preblurred)
+                        })
+                        .await
+                        .unwrap_or((None, None))
+                    }
+                    None => (None, None),
+                };
+                (url, seed, preblurred)
+            },
+            |(url, seed, preblurred)| Message::CoverEffectsReady {
+                url,
+                seed,
+                preblurred,
+            },
+        )
     }
 
     fn refresh_theme_and_dwm(&mut self) {
         self.state.refresh_palette();
-        if let Some(hwnd) = *self.rt.hwnd_slot.lock().expect("hwnd slot") {
-            let _ = apply_dwm_frame_styling(hwnd, self.state.active_scheme.is_dark);
+        let dark = self.state.active_scheme.is_dark;
+        if self.rt.last_dwm_dark != Some(dark) {
+            self.rt.last_dwm_dark = Some(dark);
+            if let Some(hwnd) = *self.rt.hwnd_slot.lock().expect("hwnd slot") {
+                let _ = update_dwm_dark_mode(hwnd, dark);
+            }
         }
     }
 
@@ -3606,7 +3661,12 @@ impl DesktopApp {
         if let Some(ref tray) = self.state.tray {
             tray.update_playing(pb.is_playing);
             if let Some(s) = self.state.current_song() {
-                tray.update_tooltip(&format!("Metrolist - {}", s.title));
+                let tip = format!("Metrowave - {}", s.title);
+                let mut prev = self.rt.last_tray_tooltip.lock().expect("tray tip lock");
+                if prev.as_deref() != Some(&tip) {
+                    *prev = Some(tip.clone());
+                    tray.update_tooltip(&tip);
+                }
             }
         }
     }

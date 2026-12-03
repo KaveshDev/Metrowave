@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -298,7 +298,12 @@ pub enum Message {
     ),
     BrowseLoaded(String, Result<BrowsePageData, String>),
     AccountLoaded(Option<AccountInfo>),
-    CoverFetched(String, Vec<u8>),
+    CoverFetched(String, ImageHandle, bool),
+    CoverEffectsReady {
+        url: String,
+        seed: Option<u32>,
+        preblurred: Option<PreblurredArtwork>,
+    },
 
     // Playback & Queue
     PlaySongList {
@@ -502,6 +507,7 @@ pub struct DesktopAppState {
     pub previous_preblurred: Option<PreblurredArtwork>,
     pub artwork_crossfade: f32,
     pub cover_handles: HashMap<String, ImageHandle>,
+    pub cover_order: VecDeque<String>,
     pub pending_cover_fetches: HashSet<String>,
     pub custom_seed_input: String,
     pub slider_phase: f32,
@@ -666,14 +672,13 @@ impl DesktopAppState {
             1.0
         };
         let target_wv = if self.telemetry.is_playing { 1.0 } else { 0.0 };
-        self.telemetry.is_playing
+        self.fullscreen_player
             || self.stream_loading
             || self.home_loading
             || self.search_loading
             || self.search_loading_more
             || self.browse_loading_key.is_some()
             || self.lyrics_loading
-            || self.fullscreen_player
             || self.toast_message.is_some()
             || self.artwork_crossfade < 0.999
             || self.page_fade_anim < 0.999
@@ -681,6 +686,25 @@ impl DesktopAppState {
             || (self.right_panel_anim - target_rp).abs() > 0.005
             || (self.wave_amplitude_anim - target_wv).abs() > 0.005
             || (self.play_morph_anim - target_wv).abs() > 0.005
+    }
+
+    pub fn is_steady_playing(&self) -> bool {
+        self.telemetry.is_playing
+            && ((!self.window_minimized && self.main_window.is_some())
+                || self.mini_window.is_some())
+    }
+
+    pub fn insert_cover_handle(&mut self, url: String, handle: ImageHandle) {
+        const MAX_UI_COVERS: usize = 80;
+        if !self.cover_handles.contains_key(&url) {
+            self.cover_order.push_back(url.clone());
+        }
+        self.cover_handles.insert(url, handle);
+        while self.cover_order.len() > MAX_UI_COVERS {
+            if let Some(oldest) = self.cover_order.pop_front() {
+                self.cover_handles.remove(&oldest);
+            }
+        }
     }
 
     pub fn refresh_palette(&mut self) {

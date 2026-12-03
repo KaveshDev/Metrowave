@@ -1,5 +1,5 @@
 use iced::widget::{
-    Column, Row, Space, Svg, button, column, container, mouse_area, row, scrollable, slider, svg,
+    Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, slider,
     text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length};
@@ -23,7 +23,6 @@ use metrolist_settings::{
 };
 use metrolist_win::webview::WebLoginTarget;
 
-use crate::assets;
 use crate::icons::{Icon, render_icon};
 use crate::state::{DesktopAppState, Message, ModalOverlay, SettingsPageId};
 use crate::theme::{
@@ -1575,7 +1574,7 @@ fn view_backup_restore<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Eleme
             c,
             "Backup & Library Migration",
             column![
-                text("Export or restore compatible Metrolist ZIP backups (settings + SQLite v68 database), or import a foreign SongDatabase SQLite file.")
+                text("Export or restore compatible Metrowave / Metrolist ZIP backups (settings + SQLite v68 database), or import a foreign SongDatabase SQLite file.")
                     .size(12)
                     .color(c.on_surface_variant),
                 row![
@@ -1932,7 +1931,7 @@ fn view_updates<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, 
     let s = &state.ctrl.settings;
     let release_info = match &state.latest_release {
         Some(rel) => format!("New update available: {} ({})", rel.tag_name, rel.html_url),
-        None => format!("Running Metrolist v{}", env!("CARGO_PKG_VERSION")),
+        None => format!("Running Metrowave v{}", env!("CARGO_PKG_VERSION")),
     };
 
     column![section_card(
@@ -2016,21 +2015,21 @@ fn view_devtools<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a,
 }
 
 fn view_about<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
-    let svg_logo = Svg::new(svg::Handle::from_memory(assets::APP_LOGO_SVG))
+    let logo_img = image(crate::assets::app_logo_handle())
         .width(Length::Fixed(36.0))
         .height(Length::Fixed(36.0));
     column![
         section_card(
             c,
-            "About Metrolist (Native Rust Edition)",
+            "About Metrowave (Native Rust Edition)",
             column![
                 row![
-                    svg_logo,
+                    logo_img,
                     column![
-                        text(format!("Metrolist v{}", env!("CARGO_PKG_VERSION")))
+                        text(format!("Metrowave v{}", env!("CARGO_PKG_VERSION")))
                             .size(16)
                             .color(c.on_surface),
-                        text("Pure-Rust Windows Desktop Client")
+                        text("Pure-Rust Windows Desktop Client by Kavesh")
                             .size(12)
                             .color(c.on_surface_variant),
                     ]

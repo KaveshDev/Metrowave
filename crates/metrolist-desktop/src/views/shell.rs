@@ -216,12 +216,7 @@ fn wrap_with_modals_and_toast<'a>(
 
 fn view_caption_top_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
     let custom_frame = !state.ctrl.settings.enable_system_window_frame() && !state.main_fullscreen;
-    let logo_bytes = if c.is_dark {
-        assets::APP_LOGO_PNG
-    } else {
-        assets::APP_LOGO_DARK_PNG
-    };
-    let logo_handle = image::Handle::from_bytes(logo_bytes);
+    let logo_handle = assets::app_logo_handle();
 
     let drag_brand = mouse_area(
         row![
@@ -229,7 +224,7 @@ fn view_caption_top_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Elem
                 .width(Length::Fixed(22.0))
                 .height(Length::Fixed(22.0)),
             Space::new().width(Length::Fixed(8.0)),
-            text("Metrolist").size(14).color(c.on_surface),
+            text("Metrowave").size(14).color(c.on_surface),
         ]
         .align_y(Alignment::Center)
         .padding([4, 8]),
@@ -488,15 +483,18 @@ fn view_sidebar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, 
             list = list.push(
                 button(
                     row![
-                        text(&pl.playlist.name)
-                            .size(13)
-                            .wrapping(text::Wrapping::None)
-                            .color(if active {
-                                c.on_secondary_container
-                            } else {
-                                c.on_surface
-                            }),
-                        Space::new().width(Length::Fill),
+                        container(
+                            text(crate::widgets::ellipsize(&pl.playlist.name, 20))
+                                .size(13)
+                                .wrapping(text::Wrapping::None)
+                                .color(if active {
+                                    c.on_secondary_container
+                                } else {
+                                    c.on_surface
+                                }),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
                         text(format!("{}", pl.song_count))
                             .size(11)
                             .color(c.on_surface_variant),
@@ -643,16 +641,16 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
             .any(|db_s| db_s.song.id == s.id && db_s.song.liked)
     });
 
-    let mut meta_col = Column::new().spacing(2).max_width(240.0);
+    let mut meta_col = Column::new().spacing(2).width(Length::Fill);
     meta_col = meta_col.push(
-        text(title)
+        text(crate::widgets::ellipsize(title, 34))
             .size(14)
             .wrapping(text::Wrapping::None)
             .color(c.on_surface),
     );
     if !artist.is_empty() {
         meta_col = meta_col.push(
-            text(artist)
+            text(crate::widgets::ellipsize(&artist, 36))
                 .size(12)
                 .wrapping(text::Wrapping::None)
                 .color(c.on_surface_variant),
@@ -664,8 +662,9 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
             row![
                 cover_art_widget(thumb_handle, 50.0, 10.0, title, c),
                 Space::new().width(Length::Fixed(12.0)),
-                meta_col,
+                container(meta_col).width(Length::Fill).clip(true),
             ]
+            .width(Length::Fill)
             .align_y(Alignment::Center),
         )
         .interaction(iced::mouse::Interaction::Pointer)
