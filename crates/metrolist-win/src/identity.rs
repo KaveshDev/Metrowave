@@ -8,6 +8,11 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegSetValueExW,
 };
+use windows::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+    ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, PCWSTR};
 
@@ -202,5 +207,24 @@ impl Drop for SingleInstanceGuard {
                 }
             }
         }
+    }
+}
+
+/// Opts the process out of Windows 10/11 EcoQoS background throttling so audio playback stays glitch-free when minimized.
+pub fn disable_background_throttling() {
+    unsafe {
+        let proc = GetCurrentProcess();
+        let _ = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS);
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetProcessInformation(
+            proc,
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
     }
 }

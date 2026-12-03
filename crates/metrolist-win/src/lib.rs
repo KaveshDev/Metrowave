@@ -19,8 +19,8 @@ pub use accent::{
 pub use dialogs::{pick_folder, pick_open_file, pick_save_file};
 pub use error::{Result, WinError};
 pub use identity::{
-    DEFAULT_AUMID, SingleInstanceGuard, register_uri_scheme, register_windows_identity,
-    set_process_aumid,
+    DEFAULT_AUMID, SingleInstanceGuard, disable_background_throttling, register_uri_scheme,
+    register_windows_identity, set_process_aumid,
 };
 pub use smtc::{SmtcButtonEvent, SmtcMetadataUpdate, SmtcPlaybackUpdate, WindowsSmtcController};
 pub use tray::{AppTray, TrayCommand};

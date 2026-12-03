@@ -485,6 +485,7 @@ pub struct DesktopAppState {
     pub mini_window: Option<window::Id>,
     pub main_maximized: bool,
     pub main_fullscreen: bool,
+    pub window_minimized: bool,
     pub sidebar_collapsed: bool,
 
     // Theme & Visual state
@@ -655,6 +656,9 @@ impl DesktopAppState {
     }
 
     pub fn has_active_animations(&self) -> bool {
+        if (self.main_window.is_none() || self.window_minimized) && self.mini_window.is_none() {
+            return false;
+        }
         let target_sb = self.sidebar_target_width();
         let target_rp = if self.right_panel == RightPanelMode::Closed {
             0.0

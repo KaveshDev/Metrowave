@@ -70,8 +70,8 @@ impl PlaybackResource {
 const MAX_CAPTURES: usize = 4;
 const MAX_CAPTURE_BYTES: u64 = 512 * 1024 * 1024;
 const STARTUP_PROBE_CHUNK_SIZE: usize = 65_536;
-const DEFAULT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
-const MAX_CACHED_CHUNKS: usize = 4;
+const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
+const MAX_CACHED_CHUNKS: usize = 8;
 
 pub fn can_reuse_cached_audio(
     resource: &PlaybackResource,

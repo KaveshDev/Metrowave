@@ -3691,6 +3691,7 @@ dependencies = [
  "tokio",
  "tracing",
  "urlencoding",
+ "windows 0.101.0",
 ]
 
 [[package]]

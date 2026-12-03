@@ -166,6 +166,7 @@ fn main() -> iced::Result {
     };
 
     let ctrl = Arc::new(AppController::initialize(paths).expect("Failed to initialize Metrolist"));
+    metrolist_win::disable_background_throttling();
     let initial_cli = cli_arg;
     let restore_rx_slot = Mutex::new(Some(restore_rx));
 
@@ -257,6 +258,7 @@ fn boot_app(
         mini_window: None,
         main_maximized: false,
         main_fullscreen: false,
+        window_minimized: false,
         sidebar_collapsed: false,
         start_instant: Instant::now(),
         elapsed_secs: 0.0,
@@ -544,6 +546,7 @@ impl DesktopApp {
 
             Message::MainWindowOpened(id) => {
                 self.state.main_window = Some(id);
+                self.state.window_minimized = false;
                 let slot_tb = Arc::clone(&self.rt.taskbar_slot);
                 let slot_hwnd = Arc::clone(&self.rt.hwnd_slot);
                 let tx_tb = self.rt.taskbar_tx.clone();
@@ -600,11 +603,13 @@ impl DesktopApp {
                 .mini_window
                 .map(window::drag)
                 .unwrap_or_else(Task::none),
-            Message::MinimizeMainWindow => self
-                .state
-                .main_window
-                .map(|id| window::minimize(id, true))
-                .unwrap_or_else(Task::none),
+            Message::MinimizeMainWindow => {
+                self.state.window_minimized = true;
+                self.state
+                    .main_window
+                    .map(|id| window::minimize(id, true))
+                    .unwrap_or_else(Task::none)
+            }
             Message::ToggleMaximizeMainWindow => {
                 self.state.main_maximized = !self.state.main_maximized;
                 self.state
@@ -651,6 +656,7 @@ impl DesktopApp {
                 Task::none()
             }
             Message::FocusMainFromMiniplayer => {
+                self.state.window_minimized = false;
                 if let Some(id) = self.state.main_window {
                     Task::batch([window::minimize(id, false), window::gain_focus(id)])
                 } else {
@@ -2837,6 +2843,7 @@ impl DesktopApp {
         for cmd in tray_cmds {
             match cmd {
                 TrayCommand::ShowHide => {
+                    self.state.window_minimized = false;
                     if let Some(id) = self.state.main_window {
                         tasks.push(Task::batch([
                             window::minimize(id, false),
@@ -2979,16 +2986,25 @@ impl DesktopApp {
                 }
                 Task::none()
             }
+            window::Event::Focused => {
+                if Some(id) == self.state.main_window {
+                    self.state.window_minimized = false;
+                }
+                Task::none()
+            }
             window::Event::Resized(size) => {
-                if Some(id) == self.state.main_window && !self.state.main_fullscreen {
-                    self.state
-                        .ctrl
-                        .settings
-                        .set_i32("savedWidth", size.width as i32);
-                    self.state
-                        .ctrl
-                        .settings
-                        .set_i32("savedHeight", size.height as i32);
+                if Some(id) == self.state.main_window {
+                    self.state.window_minimized = size.width < 1.0 || size.height < 1.0;
+                    if !self.state.main_fullscreen && !self.state.window_minimized {
+                        self.state
+                            .ctrl
+                            .settings
+                            .set_i32("savedWidth", size.width as i32);
+                        self.state
+                            .ctrl
+                            .settings
+                            .set_i32("savedHeight", size.height as i32);
+                    }
                 }
                 Task::none()
             }

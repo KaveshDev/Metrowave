@@ -153,10 +153,12 @@ fn open_default_wasapi_output(
         SampleFormat::F32 => {
             let r = Arc::clone(&ring);
             let pf = Arc::clone(&played_frames);
+            let prio_once = Arc::new(std::sync::Once::new());
             device
                 .build_output_stream(
                     cfg,
                     move |out: &mut [f32], _| {
+                        prio_once.call_once(elevate_audio_callback_thread);
                         fill_f32_output(out, channels, &r, &pf);
                     },
                     err_cb,
@@ -167,14 +169,19 @@ fn open_default_wasapi_output(
         SampleFormat::I16 => {
             let r = Arc::clone(&ring);
             let pf = Arc::clone(&played_frames);
+            let prio_once = Arc::new(std::sync::Once::new());
             device
                 .build_output_stream(
                     cfg,
                     move |out: &mut [i16], _| {
-                        let mut tmp = vec![0.0f32; out.len()];
-                        fill_f32_output(&mut tmp, channels, &r, &pf);
-                        for (dst, src) in out.iter_mut().zip(tmp) {
-                            *dst = (src * 32768.0).clamp(-32768.0, 32767.0) as i16;
+                        prio_once.call_once(elevate_audio_callback_thread);
+                        let mut scratch = [0.0f32; 512];
+                        for chunk in out.chunks_mut(scratch.len()) {
+                            let slice = &mut scratch[..chunk.len()];
+                            fill_f32_output(slice, channels, &r, &pf);
+                            for (dst, &src) in chunk.iter_mut().zip(slice.iter()) {
+                                *dst = (src * 32768.0).clamp(-32768.0, 32767.0) as i16;
+                            }
                         }
                     },
                     err_cb,
@@ -197,6 +204,26 @@ fn open_default_wasapi_output(
         channels,
         _stream: stream,
     })
+}
+
+fn elevate_audio_callback_thread() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+
+fn elevate_audio_worker_thread() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
 }
 
 fn fill_f32_output(
@@ -432,7 +459,9 @@ fn audio_worker_loop(
     dsp_shared: Arc<Mutex<SharedDspState>>,
     tel_shared: Arc<Mutex<PlaybackTelemetry>>,
 ) {
-    let ring = Arc::new(Mutex::new(RingOutputBuffer::new(48_000 * 2 * 2)));
+    elevate_audio_worker_thread();
+    // 8 seconds of stereo 48 kHz PCM headroom prevents network/scheduling jitter from draining the output ring.
+    let ring = Arc::new(Mutex::new(RingOutputBuffer::new(48_000 * 2 * 8)));
     let device_lost = Arc::new(AtomicBool::new(false));
     let played_frames = Arc::new(AtomicI64::new(0));
     let mut output: Option<OutputDeviceHandle> = open_default_wasapi_output(
@@ -599,7 +628,7 @@ fn audio_worker_loop(
             continue;
         };
 
-        if ring_paused || ring_len > ring_max / 2 {
+        if ring_paused || ring_len > (ring_max * 3) / 4 {
             let levels = spectrum.levels();
             let mut t = tel_shared.lock().expect("tel");
             t.spectrum_levels = levels;
