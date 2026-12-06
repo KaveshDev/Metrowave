@@ -198,6 +198,19 @@ pub const PLAYLIST_COLLECTION_SORTINGS: &str = "playlistCollectionSortingsJson";
 pub const PERSISTENT_PLAYBACK_POSITION: &str = "persistentPlaybackPosition";
 pub const PERSISTENT_PLAYBACK_STATE: &str = "persistentPlaybackState";
 
+pub const AUDIO_OUTPUT_DEVICE: &str = "audioOutputDevice";
+pub const SHOW_SPECTRUM_VISUALIZER: &str = "showSpectrumVisualizer";
+pub const LOCAL_AUDIO_FOLDERS_JSON: &str = "localAudioFoldersJson";
+pub const WATCH_LOCAL_AUDIO_FOLDERS: &str = "watchLocalAudioFolders";
+pub const REPLAYGAIN_LOCAL_SCAN_ENABLED: &str = "replayGainLocalScanEnabled";
+pub const GLOBAL_HOTKEYS_ENABLED: &str = "globalHotkeysEnabled";
+pub const GLOBAL_HOTKEYS_JSON: &str = "globalHotkeysJson";
+pub const LYRICS_OVERLAY_ENABLED: &str = "lyricsOverlayEnabled";
+pub const LYRICS_OVERLAY_OPACITY: &str = "lyricsOverlayOpacity";
+pub const LYRICS_OVERLAY_CLICK_THROUGH: &str = "lyricsOverlayClickThrough";
+pub const LYRICS_OVERLAY_FONT_SCALE: &str = "lyricsOverlayFontScale";
+pub const REDUCE_MOTION: &str = "reduceMotion";
+
 pub const SECRET_KEYS: &[&str] = &[
     DISCORD_PENDING_AUTH_SESSION,
     "innerTubeCookie",

@@ -13,7 +13,7 @@ use crate::theme::{
 };
 use crate::widgets::{
     SeekSliderWidget, cover_art_widget, equalizer_bars_widget, format_duration_ms,
-    loading_indicator_row, loading_spinner, seek_slider,
+    loading_indicator_row, loading_spinner, seek_slider, spectrum_visualizer_widget,
 };
 
 pub fn view_fullscreen_player<'a>(
@@ -28,7 +28,7 @@ pub fn view_fullscreen_player<'a>(
             .style(surface_container_style(c.surface_container, 0.0))
             .into(),
         PlayerBackgroundStyle::GRADIENT | PlayerBackgroundStyle::ANIMATED_GRADIENT => {
-            if state.current_preblurred.is_some() {
+            if !state.software_renderer && state.current_preblurred.is_some() {
                 liquid_artwork_shader(ArtworkShaderProgram {
                     current: state.current_preblurred.clone(),
                     previous: state.previous_preblurred.clone(),
@@ -67,17 +67,47 @@ pub fn view_fullscreen_player<'a>(
             }
         }
         PlayerBackgroundStyle::BLURRED_ARTWORK | PlayerBackgroundStyle::LIQUID => {
-            liquid_artwork_shader(ArtworkShaderProgram {
-                current: state.current_preblurred.clone(),
-                previous: state.previous_preblurred.clone(),
-                elapsed_secs: state.elapsed_secs,
-                crossfade: state.artwork_crossfade,
-                liquid_mode: bg_style == PlayerBackgroundStyle::LIQUID,
-                scrim_alpha: 0.45,
-                mirror_seam: 0.0,
-                mirror_fade_start: 0.0,
-                fallback_rgb: [c.surface.r, c.surface.g, c.surface.b, 1.0],
-            })
+            if state.software_renderer {
+                if let Some(ref h) = state.current_preblurred_img {
+                    stack![
+                        image(h.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .content_fit(iced::ContentFit::Cover),
+                        container(Space::new())
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(|_| container::Style {
+                                background: Some(Background::Color(Color {
+                                    a: 0.45,
+                                    r: 0.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                })),
+                                ..Default::default()
+                            }),
+                    ]
+                    .into()
+                } else {
+                    container(Space::new())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(surface_container_style(c.primary_container, 0.0))
+                        .into()
+                }
+            } else {
+                liquid_artwork_shader(ArtworkShaderProgram {
+                    current: state.current_preblurred.clone(),
+                    previous: state.previous_preblurred.clone(),
+                    elapsed_secs: state.elapsed_secs,
+                    crossfade: state.artwork_crossfade,
+                    liquid_mode: bg_style == PlayerBackgroundStyle::LIQUID,
+                    scrim_alpha: 0.45,
+                    mirror_seam: 0.0,
+                    mirror_fade_start: 0.0,
+                    fallback_rgb: [c.surface.r, c.surface.g, c.surface.b, 1.0],
+                })
+            }
         }
     };
 
@@ -216,7 +246,29 @@ pub fn view_fullscreen_player<'a>(
         Space::new().height(Length::Fixed(18.0)),
         text(title).size(24).color(fg),
         text(artist).size(15).color(fg_muted),
-        Space::new().height(Length::Fixed(14.0)),
+        if state
+            .ctrl
+            .settings
+            .get_bool(metrolist_settings::keys::SHOW_SPECTRUM_VISUALIZER, true)
+        {
+            Element::from(
+                container(spectrum_visualizer_widget(
+                    state.telemetry.spectrum_levels,
+                    Length::Fixed(340.0),
+                    36.0,
+                    c.primary,
+                    fg,
+                ))
+                .padding(iced::Padding {
+                    top: 10.0,
+                    right: 0.0,
+                    bottom: 2.0,
+                    left: 0.0,
+                }),
+            )
+        } else {
+            Space::new().height(Length::Fixed(14.0)).into()
+        },
         container(
             column![
                 seek_slider(SeekSliderWidget {

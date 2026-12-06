@@ -1,7 +1,8 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
 mod icons;
+mod local_library;
 mod shader_bg;
 mod shortcuts;
 mod state;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Event as KeyboardEvent};
 use iced::widget::image::Handle as ImageHandle;
+#[cfg(windows)]
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Color, Element, Size, Subscription, Task, Theme, theme as iced_theme, window};
 
@@ -29,11 +31,8 @@ use metrolist_db::dao_history::{
     insert_search_history,
 };
 use metrolist_db::dao_playlist::{add_song_to_playlist, delete_playlist_by_id, upsert_playlist};
-use metrolist_db::dao_song::{upsert_format, upsert_song};
-use metrolist_db::models::{
-    FormatEntity, PlaylistEntity, RecognitionHistory, SongEntity, SpeedDialItem, now_epoch_ms,
-};
-use metrolist_innertube::models::{ArtistTiny, BrowsePageData, HomePageData, SongItem, YTItem};
+use metrolist_db::models::{PlaylistEntity, RecognitionHistory, SpeedDialItem, now_epoch_ms};
+use metrolist_innertube::models::{BrowsePageData, HomePageData, SongItem, YTItem};
 use metrolist_integrations::cast::{
     CastDevice, CastMedia, CastProtocol, CastProxyServer, DlnaClient, FcastClient,
     GoogleCastClient, ProxySource, discover_cast_devices,
@@ -76,16 +75,33 @@ use metrolist_win::smtc::{SmtcButtonEvent, WindowsSmtcController};
 use metrolist_win::tray::{AppTray, TrayCommand};
 use metrolist_win::webview::{WebLoginTarget, open_login_dialog};
 use metrolist_win::window_frame::{
-    TaskbarCommand, TaskbarIcons, TaskbarThumbState, WindowsTaskbarController,
-    apply_dwm_frame_styling, set_window_ico, update_dwm_dark_mode,
+    TaskbarCommand, TaskbarThumbState, WindowsTaskbarController, update_dwm_dark_mode,
 };
+#[cfg(windows)]
+use metrolist_win::window_frame::{TaskbarIcons, apply_dwm_frame_styling, set_window_ico};
 
-use crate::shader_bg::PreblurredArtwork;
+use crate::local_library::{
+    DroppedUrlTarget, LocalLibraryEvent, LocalLibraryWatcher, add_watched_folder,
+    build_local_song_item, import_single_local_file, load_watched_folders, parse_dropped_url_file,
+    parse_youtube_music_url, remove_watched_folder, scan_folder_collect_pending,
+};
+use crate::shader_bg::{PADDED_TEX_DIM, PreblurredArtwork};
 use crate::shortcuts::{ShortcutAction, resolve_shortcut};
 use crate::state::{
     DesktopAppState, LibraryTab, ListenTogetherUiAction, Message, ModalOverlay, NavDestination,
     RightPanelMode, SettingsPageId, StatsRange, browse_cache_key, song_thumbnail_url,
 };
+use metrolist_media::player::MusicPlayer;
+use metrolist_settings::keys::{
+    AUDIO_OUTPUT_DEVICE, GLOBAL_HOTKEYS_ENABLED, GLOBAL_HOTKEYS_JSON, LYRICS_OVERLAY_CLICK_THROUGH,
+    WATCH_LOCAL_AUDIO_FOLDERS,
+};
+use metrolist_win::hotkeys::{
+    GlobalHotkeyAction, GlobalHotkeyManager, default_global_hotkeys, format_hotkey_combo,
+    parse_hotkey_combo,
+};
+#[cfg(windows)]
+use metrolist_win::window_frame::{set_window_click_through, set_window_toolwindow};
 
 const APP_AUMID: &str = "com.kavesh.metrowave";
 const DEFAULT_LASTFM_API_KEY: &str = "5c733c18987b84efaa99a014d7c13224";
@@ -93,18 +109,82 @@ const DEFAULT_LASTFM_SECRET: &str = "f51e4369e4a1241c587a246bc06d62e9";
 
 type VideoFrameRx = Mutex<Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>>;
 
+#[derive(Debug, Clone)]
+pub enum BgEvent {
+    Tray(TrayCommand),
+    Smtc(SmtcButtonEvent),
+    Taskbar(TaskbarCommand),
+    Matugen(Option<MatugenPalette>),
+    Restore(Option<String>),
+    Hotkey(GlobalHotkeyAction),
+    Local(LocalLibraryEvent),
+    ListenTogether(ListenTogetherEvent),
+    TrackCompleted,
+}
+
+struct BgRxBundle {
+    tray_rx: mpsc_unbounded::Rx<TrayCommand>,
+    smtc_rx: mpsc_unbounded::Rx<SmtcButtonEvent>,
+    taskbar_rx: mpsc_unbounded::Rx<TaskbarCommand>,
+    matugen_rx: mpsc_unbounded::Rx<Option<MatugenPalette>>,
+    restore_rx: mpsc_unbounded::Rx<Option<String>>,
+    hotkey_rx: tokio::sync::mpsc::UnboundedReceiver<GlobalHotkeyAction>,
+    local_rx: tokio::sync::mpsc::UnboundedReceiver<LocalLibraryEvent>,
+    lt_rx: tokio::sync::mpsc::UnboundedReceiver<ListenTogetherEvent>,
+    comp_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+}
+
+static BG_RX_BUNDLE: std::sync::OnceLock<Mutex<Option<BgRxBundle>>> = std::sync::OnceLock::new();
+
+fn bg_event_stream() -> impl futures_util::Stream<Item = Message> {
+    let initial = BG_RX_BUNDLE
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|mut g| g.take()));
+    futures_util::stream::unfold(initial, |mut opt_rx| async move {
+        let rx = opt_rx.as_mut()?;
+        let ev = tokio::select! {
+            Some(c) = rx.tray_rx.recv() => BgEvent::Tray(c),
+            Some(e) = rx.smtc_rx.recv() => BgEvent::Smtc(e),
+            Some(t) = rx.taskbar_rx.recv() => BgEvent::Taskbar(t),
+            Some(m) = rx.matugen_rx.recv() => BgEvent::Matugen(m),
+            Some(r) = rx.restore_rx.recv() => BgEvent::Restore(r),
+            Some(h) = rx.hotkey_rx.recv() => BgEvent::Hotkey(h),
+            Some(l) = rx.local_rx.recv() => BgEvent::Local(l),
+            Some(lt) = rx.lt_rx.recv() => BgEvent::ListenTogether(lt),
+            Some(()) = rx.comp_rx.recv() => BgEvent::TrackCompleted,
+            else => return None,
+        };
+        let msg = match ev {
+            BgEvent::Tray(c) => Message::TrayCommand(c),
+            BgEvent::Smtc(e) => Message::SmtcEvent(e),
+            BgEvent::Taskbar(t) => Message::TaskbarEvent(t),
+            BgEvent::Matugen(m) => Message::MatugenUpdated(m),
+            BgEvent::Restore(r) => Message::RestorePayload(r),
+            BgEvent::Hotkey(h) => Message::GlobalHotkeyTriggered(h),
+            BgEvent::Local(LocalLibraryEvent::FilesSynced {
+                added_or_updated,
+                scan_songs,
+            }) => Message::LocalFilesSynced(added_or_updated, scan_songs),
+            BgEvent::Local(LocalLibraryEvent::LoudnessUpdated { .. }) => {
+                Message::LocalLoudnessUpdated
+            }
+            BgEvent::ListenTogether(lt) => Message::ListenTogetherRaw(lt),
+            BgEvent::TrackCompleted => Message::TrackPlaybackCompleted,
+        };
+        Some((msg, opt_rx))
+    })
+}
+
 struct RuntimeHandles {
-    tray_rx: Mutex<mpsc_unbounded::Rx<TrayCommand>>,
-    smtc_rx: Mutex<mpsc_unbounded::Rx<SmtcButtonEvent>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     taskbar_tx: mpsc_unbounded::Tx<TaskbarCommand>,
-    taskbar_rx: Mutex<mpsc_unbounded::Rx<TaskbarCommand>>,
-    matugen_rx: Mutex<mpsc_unbounded::Rx<Option<MatugenPalette>>>,
-    restore_rx: Mutex<mpsc_unbounded::Rx<Option<String>>>,
     taskbar_slot: Arc<Mutex<Option<WindowsTaskbarController>>>,
     hwnd_slot: Arc<Mutex<Option<isize>>>,
+    lyrics_hwnd_slot: Arc<Mutex<Option<isize>>>,
 
+    hotkey_manager: Mutex<GlobalHotkeyManager>,
+    local_watcher: Mutex<LocalLibraryWatcher>,
     lt_tx: tokio::sync::mpsc::UnboundedSender<ListenTogetherEvent>,
-    lt_rx: Mutex<tokio::sync::mpsc::UnboundedReceiver<ListenTogetherEvent>>,
     lt_client: Mutex<Option<Arc<ListenTogetherClient>>>,
 
     discord_gateway: Mutex<Option<Arc<DiscordGatewayClient>>>,
@@ -145,8 +225,49 @@ fn main() -> iced::Result {
     let cli_arg = std::env::args().skip(1).find(|a| !a.starts_with("--"));
     let paths = AppPaths::resolve();
     let _ = paths.ensure_dirs();
+    // Apply Low-Memory software renderer (`tiny-skia`, ~58 MB RAM) by default before spawning threads
+    // unless `ICED_BACKEND` env var is set or user explicitly chose `"wgpu"` in settings.
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        let props_path = paths.config_dir.join("metrolist.properties");
+        let want_wgpu = std::fs::read_to_string(&props_path)
+            .ok()
+            .is_some_and(|txt| {
+                txt.lines()
+                    .any(|l| l.trim_start().starts_with("desktopRenderBackend=wgpu"))
+            });
+        if !want_wgpu {
+            // SAFETY: executed strictly on the single main thread at process entry before spawning any worker threads.
+            unsafe {
+                std::env::set_var("ICED_BACKEND", "tiny-skia");
+            }
+        }
+    }
     let _ = set_process_aumid(APP_AUMID);
-    let _ = register_windows_identity(APP_AUMID, "Metrowave", None);
+    #[cfg(target_os = "linux")]
+    let linux_icon_path = {
+        let icon_dir = paths.data_dir.join("icons");
+        let _ = std::fs::create_dir_all(&icon_dir);
+        let p = icon_dir.join("metrowave.png");
+        let _ = std::fs::write(&p, assets::APP_LOGO_PNG);
+        if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+            })
+        {
+            let hicolor = data_home.join("icons/hicolor/256x256/apps");
+            let _ = std::fs::create_dir_all(&hicolor);
+            let _ = std::fs::write(
+                hicolor.join(format!("{APP_AUMID}.png")),
+                assets::APP_LOGO_PNG,
+            );
+        }
+        Some(p)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let linux_icon_path: Option<std::path::PathBuf> = None;
+    let _ = register_windows_identity(APP_AUMID, "Metrowave", linux_icon_path.as_deref());
     if let Ok(exe) = std::env::current_exe() {
         let _ = register_uri_scheme("metrolist", "Metrowave Music Protocol", &exe);
         let _ = register_uri_scheme("metrolist-auth", "Metrowave Auth Callback", &exe);
@@ -186,7 +307,9 @@ fn main() -> iced::Result {
         .subscription(DesktopApp::subscription)
         .theme(DesktopApp::theme)
         .style(|app: &DesktopApp, theme: &Theme| iced_theme::Style {
-            background_color: if app.state.mini_window.is_some() && app.state.main_fullscreen {
+            background_color: if (app.state.mini_window.is_some() && app.state.main_fullscreen)
+                || app.state.lyrics_window.is_some()
+            {
                 Color::TRANSPARENT
             } else {
                 theme.palette().background
@@ -200,6 +323,20 @@ fn main() -> iced::Result {
 fn make_window_icon() -> Option<window::Icon> {
     let (rgba, w, h) = assets::app_logo_rgba();
     window::icon::from_rgba(rgba, w, h).ok()
+}
+
+fn window_platform_specific() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "linux")]
+    {
+        window::settings::PlatformSpecific {
+            application_id: APP_AUMID.to_string(),
+            ..Default::default()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        window::settings::PlatformSpecific::default()
+    }
 }
 
 fn boot_app(
@@ -242,6 +379,27 @@ fn boot_app(
     }
 
     let (lt_tx, lt_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (hotkey_tx, hotkey_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (local_tx, local_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (comp_tx, comp_rx) = tokio::sync::mpsc::unbounded_channel();
+    ctrl.player.set_completion_waker(move || {
+        let _ = comp_tx.send(());
+    });
+
+    let hotkey_mgr = GlobalHotkeyManager::new(hotkey_tx);
+    let global_hotkeys = load_global_hotkeys(&ctrl);
+    let hotkey_conflicts =
+        hotkey_mgr.apply(s.get_bool(GLOBAL_HOTKEYS_ENABLED, true), &global_hotkeys);
+
+    let mut local_watcher = LocalLibraryWatcher::new(local_tx);
+    local_watcher.reload_folders(&ctrl);
+    let local_watched_folders = load_watched_folders(&ctrl);
+    let audio_output_devices = MusicPlayer::list_output_devices();
+    let selected_audio_device = {
+        let cur = s.get_string(AUDIO_OUTPUT_DEVICE, "");
+        (!cur.trim().is_empty()).then_some(cur)
+    };
+    let pending_scrobble_count = ctrl.pending_scrobble_count();
 
     let crash_reports = ctrl.crash_store.list();
     let has_pending_crash = ctrl.crash_store.pending_report_id().is_some();
@@ -258,6 +416,7 @@ fn boot_app(
         ctrl: Arc::clone(&ctrl),
         main_window: None,
         mini_window: None,
+        lyrics_window: None,
         main_maximized: false,
         main_fullscreen: false,
         window_minimized: false,
@@ -273,10 +432,22 @@ fn boot_app(
         active_theme,
         current_preblurred: None,
         previous_preblurred: None,
+        current_preblurred_img: None,
+        software_renderer: std::env::var("ICED_BACKEND")
+            .map(|v| v.eq_ignore_ascii_case("tiny-skia"))
+            .unwrap_or(false),
         artwork_crossfade: 1.0,
         cover_handles: HashMap::new(),
+        cover_last_used: HashMap::new(),
+        cover_lru_tick: 0,
         cover_order: VecDeque::new(),
         pending_cover_fetches: HashSet::new(),
+        hover_anims: HashMap::new(),
+        hovered_card_key: None,
+        page_transition_dir: 1,
+        scroll_offsets: HashMap::new(),
+        main_viewport_height: 700.0,
+        drop_overlay_active: false,
         custom_seed_input: custom_seed_hex,
         slider_phase: 0.0,
         spin_phase: 0.0,
@@ -382,6 +553,16 @@ fn boot_app(
         imported_tracks_preview: None,
         recognizing_mic: false,
         latest_release: None,
+        update_downloading: false,
+        update_download_status: None,
+        audio_output_devices,
+        selected_audio_device,
+        local_watched_folders,
+        pending_scrobble_count,
+        last_scrobble_status: "Ready".into(),
+        global_hotkeys,
+        recording_hotkey_for: None,
+        hotkey_conflicts,
         crash_reports,
         app_log_tail: log_tail,
         toast_message: None,
@@ -399,21 +580,31 @@ fn boot_app(
         decorations: enable_sys_frame,
         exit_on_close_request: false,
         icon: make_window_icon(),
+        platform_specific: window_platform_specific(),
         ..Default::default()
     });
     state.main_window = Some(main_id);
 
+    let _ = BG_RX_BUNDLE.set(Mutex::new(Some(BgRxBundle {
+        tray_rx,
+        smtc_rx,
+        taskbar_rx,
+        matugen_rx,
+        restore_rx,
+        hotkey_rx,
+        local_rx,
+        lt_rx,
+        comp_rx,
+    })));
+
     let rt = RuntimeHandles {
-        tray_rx: Mutex::new(tray_rx),
-        smtc_rx: Mutex::new(smtc_rx),
         taskbar_tx,
-        taskbar_rx: Mutex::new(taskbar_rx),
-        matugen_rx: Mutex::new(matugen_rx),
-        restore_rx: Mutex::new(restore_rx),
         taskbar_slot: Arc::new(Mutex::new(None)),
         hwnd_slot: Arc::new(Mutex::new(None)),
+        lyrics_hwnd_slot: Arc::new(Mutex::new(None)),
+        hotkey_manager: Mutex::new(hotkey_mgr),
+        local_watcher: Mutex::new(local_watcher),
         lt_tx,
-        lt_rx: Mutex::new(lt_rx),
         lt_client: Mutex::new(None),
         discord_gateway: Mutex::new(None),
         discord_ipc: Mutex::new(None),
@@ -498,6 +689,9 @@ fn boot_app(
 
 impl DesktopApp {
     fn title(&self, id: window::Id) -> String {
+        if Some(id) == self.state.lyrics_window {
+            return "Metrowave Lyrics".into();
+        }
         if Some(id) == self.state.mini_window {
             if let Some(s) = self.state.current_song() {
                 return format!("{} - Metrowave Mini", s.title);
@@ -516,15 +710,8 @@ impl DesktopApp {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let ticker = if self.state.has_active_animations() {
-            window::frames().map(|_| Message::Tick)
-        } else if self.state.is_steady_playing() {
-            iced::time::every(Duration::from_millis(125)).map(|_| Message::Tick)
-        } else {
-            iced::time::every(Duration::from_millis(400)).map(|_| Message::Tick)
-        };
-        Subscription::batch([
-            ticker,
+        let mut subs = vec![
+            Subscription::run(bg_event_stream),
             window::events().map(|(id, ev)| Message::WindowEvent(id, ev)),
             keyboard::listen().filter_map(|ev| match ev {
                 KeyboardEvent::KeyPressed {
@@ -535,11 +722,24 @@ impl DesktopApp {
                 } => Some(Message::KeyboardShortcut(key, physical_key, modifiers)),
                 _ => None,
             }),
-        ])
+        ];
+
+        if self.state.has_active_animations() {
+            subs.push(window::frames().map(|_| Message::Tick));
+        } else if self.state.has_visible_realtime_meter() {
+            subs.push(iced::time::every(Duration::from_millis(45)).map(|_| Message::Tick));
+        } else if self.state.is_steady_playing() && self.state.has_visible_playback_ui() {
+            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        } else if self.state.is_steady_playing() {
+            subs.push(iced::time::every(Duration::from_millis(1500)).map(|_| Message::Tick));
+        }
+        Subscription::batch(subs)
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
-        if Some(id) == self.state.mini_window {
+        if Some(id) == self.state.lyrics_window {
+            views::lyrics_overlay::view_lyrics_overlay_window(&self.state)
+        } else if Some(id) == self.state.mini_window {
             views::miniplayer::view_miniplayer_window(&self.state)
         } else {
             views::shell::view_main_window(&self.state)
@@ -554,45 +754,91 @@ impl DesktopApp {
             Message::MainWindowOpened(id) => {
                 self.state.main_window = Some(id);
                 self.state.window_minimized = false;
-                let slot_tb = Arc::clone(&self.rt.taskbar_slot);
-                let slot_hwnd = Arc::clone(&self.rt.hwnd_slot);
-                let tx_tb = self.rt.taskbar_tx.clone();
-                let dark = self.state.active_scheme.is_dark;
-                let attach = window::run(id, move |w| {
-                    if let Ok(wh) = w.window_handle()
-                        && let RawWindowHandle::Win32(h) = wh.as_raw()
-                    {
-                        let hwnd = h.hwnd.get();
-                        *slot_hwnd.lock().expect("hwnd slot") = Some(hwnd);
-                        let _ = apply_dwm_frame_styling(hwnd, dark);
-                        set_window_ico(hwnd, assets::APP_ICO);
-                        let icons = TaskbarIcons {
-                            prev: assets::THUMB_PREV_ICO.to_vec(),
-                            play: assets::THUMB_PLAY_ICO.to_vec(),
-                            pause: assets::THUMB_PAUSE_ICO.to_vec(),
-                            next: assets::THUMB_NEXT_ICO.to_vec(),
-                        };
-                        if let Ok(ctrl) = WindowsTaskbarController::attach(hwnd, icons, tx_tb) {
-                            *slot_tb.lock().expect("taskbar slot") = Some(ctrl);
+                #[cfg(windows)]
+                {
+                    let slot_tb = Arc::clone(&self.rt.taskbar_slot);
+                    let slot_hwnd = Arc::clone(&self.rt.hwnd_slot);
+                    let tx_tb = self.rt.taskbar_tx.clone();
+                    let dark = self.state.active_scheme.is_dark;
+                    let attach = window::run(id, move |w| {
+                        if let Ok(wh) = w.window_handle()
+                            && let RawWindowHandle::Win32(h) = wh.as_raw()
+                        {
+                            let hwnd = h.hwnd.get();
+                            *slot_hwnd.lock().expect("hwnd slot") = Some(hwnd);
+                            let _ = apply_dwm_frame_styling(hwnd, dark);
+                            set_window_ico(hwnd, assets::APP_ICO);
+                            let icons = TaskbarIcons {
+                                prev: assets::THUMB_PREV_ICO.to_vec(),
+                                play: assets::THUMB_PLAY_ICO.to_vec(),
+                                pause: assets::THUMB_PAUSE_ICO.to_vec(),
+                                next: assets::THUMB_NEXT_ICO.to_vec(),
+                            };
+                            if let Ok(ctrl) = WindowsTaskbarController::attach(hwnd, icons, tx_tb) {
+                                *slot_tb.lock().expect("taskbar slot") = Some(ctrl);
+                            }
                         }
-                    }
-                });
-                attach.discard()
+                    });
+                    attach.discard()
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = id;
+                    Task::none()
+                }
             }
 
             Message::MiniWindowOpened(id) => {
                 self.state.mini_window = Some(id);
-                let dark = self.state.active_scheme.is_dark;
-                window::run(id, move |w| {
-                    if let Ok(wh) = w.window_handle()
-                        && let RawWindowHandle::Win32(h) = wh.as_raw()
-                    {
-                        let hwnd = h.hwnd.get();
-                        let _ = apply_dwm_frame_styling(hwnd, dark);
-                        set_window_ico(hwnd, assets::APP_ICO);
-                    }
-                })
-                .discard()
+                #[cfg(windows)]
+                {
+                    let dark = self.state.active_scheme.is_dark;
+                    window::run(id, move |w| {
+                        if let Ok(wh) = w.window_handle()
+                            && let RawWindowHandle::Win32(h) = wh.as_raw()
+                        {
+                            let hwnd = h.hwnd.get();
+                            let _ = apply_dwm_frame_styling(hwnd, dark);
+                            set_window_ico(hwnd, assets::APP_ICO);
+                        }
+                    })
+                    .discard()
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = id;
+                    Task::none()
+                }
+            }
+            Message::LyricsWindowOpened(id) => {
+                self.state.lyrics_window = Some(id);
+                #[cfg(windows)]
+                {
+                    let slot = Arc::clone(&self.rt.lyrics_hwnd_slot);
+                    let click_through = self
+                        .state
+                        .ctrl
+                        .settings
+                        .get_bool(LYRICS_OVERLAY_CLICK_THROUGH, false);
+                    let dark = self.state.active_scheme.is_dark;
+                    window::run(id, move |w| {
+                        if let Ok(wh) = w.window_handle()
+                            && let RawWindowHandle::Win32(h) = wh.as_raw()
+                        {
+                            let hwnd = h.hwnd.get();
+                            *slot.lock().expect("lyrics hwnd") = Some(hwnd);
+                            let _ = apply_dwm_frame_styling(hwnd, dark);
+                            let _ = set_window_toolwindow(hwnd, true);
+                            let _ = set_window_click_through(hwnd, click_through);
+                        }
+                    })
+                    .discard()
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = id;
+                    Task::none()
+                }
             }
 
             Message::WindowEvent(id, ev) => self.handle_window_event(id, ev),
@@ -610,6 +856,302 @@ impl DesktopApp {
                 .mini_window
                 .map(window::drag)
                 .unwrap_or_else(Task::none),
+            Message::DragLyricsWindow => self
+                .state
+                .lyrics_window
+                .map(window::drag)
+                .unwrap_or_else(Task::none),
+            Message::ToggleLyricsOverlay => {
+                if let Some(lid) = self.state.lyrics_window.take() {
+                    *self.rt.lyrics_hwnd_slot.lock().expect("lyrics hwnd") = None;
+                    return window::close(lid);
+                }
+                self.open_lyrics_overlay_window()
+            }
+            Message::SetLyricsClickThrough(val) => {
+                self.state
+                    .ctrl
+                    .settings
+                    .set_bool(LYRICS_OVERLAY_CLICK_THROUGH, val);
+                #[cfg(windows)]
+                if let Some(hwnd) = *self.rt.lyrics_hwnd_slot.lock().expect("lyrics hwnd") {
+                    let _ = set_window_click_through(hwnd, val);
+                }
+                Task::none()
+            }
+            Message::CardHoverChanged(key, entered) => {
+                if entered {
+                    self.state.hovered_card_key = Some(key.clone());
+                    self.state.hover_anims.entry(key).or_insert(0.0);
+                } else if self.state.hovered_card_key.as_deref() == Some(key.as_str()) {
+                    self.state.hovered_card_key = None;
+                }
+                Task::none()
+            }
+            Message::ScrollChanged {
+                key,
+                offset_y,
+                viewport_h,
+            } => {
+                let bucket_y = if offset_y <= 1.0 {
+                    0.0
+                } else {
+                    (offset_y / 120.0).floor() * 120.0
+                };
+                self.state.scroll_offsets.insert(key, bucket_y);
+                if viewport_h > 80.0 {
+                    self.state.main_viewport_height = viewport_h;
+                }
+                Task::none()
+            }
+            Message::RefreshAudioDevices => {
+                self.state.audio_output_devices = MusicPlayer::list_output_devices();
+                self.state.push_toast(format!(
+                    "Found {} audio output device(s)",
+                    self.state.audio_output_devices.len()
+                ));
+                Task::none()
+            }
+            Message::SelectAudioOutputDevice(dev) => {
+                let cleaned = dev.filter(|s| !s.trim().is_empty());
+                self.state.selected_audio_device = cleaned.clone();
+                self.state
+                    .ctrl
+                    .settings
+                    .set_string(AUDIO_OUTPUT_DEVICE, cleaned.clone().unwrap_or_default());
+                self.state.ctrl.player.set_output_device(cleaned.clone());
+                self.state.push_toast(match cleaned {
+                    Some(name) => format!("Switched audio output to {name}"),
+                    None => "Using System Default WASAPI output".into(),
+                });
+                Task::none()
+            }
+            Message::AddLocalWatchFolder => {
+                if let Some(folder) = pick_folder("Add Watched Music Folder") {
+                    let added = add_watched_folder(&self.state.ctrl, &folder);
+                    let scanned = scan_folder_collect_pending(&self.state.ctrl, &folder);
+                    let count = scanned.len();
+                    if let Ok(mut w) = self.rt.local_watcher.lock() {
+                        w.reload_folders(&self.state.ctrl);
+                        w.enqueue_loudness_scan(Arc::clone(&self.state.ctrl), scanned);
+                    }
+                    self.state.local_watched_folders = load_watched_folders(&self.state.ctrl);
+                    self.state.reload_library_snapshots();
+                    self.state.push_toast(if added {
+                        format!("Watching folder ({count} track(s) indexed)")
+                    } else {
+                        format!("Rescanned folder ({count} track(s))")
+                    });
+                }
+                Task::none()
+            }
+            Message::RemoveLocalWatchFolder(folder) => {
+                remove_watched_folder(&self.state.ctrl, &folder);
+                if let Ok(mut w) = self.rt.local_watcher.lock() {
+                    w.reload_folders(&self.state.ctrl);
+                }
+                self.state.local_watched_folders = load_watched_folders(&self.state.ctrl);
+                self.state.push_toast("Removed watched folder");
+                Task::none()
+            }
+            Message::RunReplayGainScanNow => {
+                let mut targets = Vec::new();
+                for folder in load_watched_folders(&self.state.ctrl) {
+                    if folder.exists() {
+                        targets.extend(scan_folder_collect_pending(&self.state.ctrl, &folder));
+                    }
+                }
+                let local_cnt = targets.len();
+                if let Ok(w) = self.rt.local_watcher.lock() {
+                    w.enqueue_loudness_scan(Arc::clone(&self.state.ctrl), targets);
+                }
+                self.state.push_toast(if local_cnt > 0 {
+                    format!("Scanning loudness for {local_cnt} local track(s) in background...")
+                } else {
+                    "Add a watched folder first to scan ReplayGain".into()
+                });
+                Task::none()
+            }
+            Message::DownloadAndInstallUpdate => {
+                let Some(rel) = self.state.latest_release.clone() else {
+                    return Task::none();
+                };
+                let Some(asset) = rel.preferred_windows_asset().cloned() else {
+                    self.state
+                        .push_toast("No Windows .exe asset attached to this GitHub release");
+                    return Task::none();
+                };
+                self.state.update_downloading = true;
+                self.state.update_download_status = Some(format!("Downloading {}...", asset.name));
+                let dest = self
+                    .state
+                    .ctrl
+                    .paths
+                    .data_dir
+                    .join("updates")
+                    .join(&asset.name);
+                let ctrl = Arc::clone(&self.state.ctrl);
+                Task::perform(
+                    async move {
+                        ctrl.download_update_asset(&asset.browser_download_url, &dest)
+                            .await
+                            .map(|_| dest)
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::UpdateDownloadFinished,
+                )
+            }
+            Message::UpdateDownloadFinished(res) => {
+                self.state.update_downloading = false;
+                match res {
+                    Ok(installer_path) => {
+                        self.state.update_download_status =
+                            Some("Installer verified. Launching update...".into());
+                        match std::process::Command::new(&installer_path).spawn() {
+                            Ok(_) => {
+                                self.perform_clean_shutdown();
+                                return iced::exit();
+                            }
+                            Err(e) => {
+                                self.state.update_download_status =
+                                    Some(format!("Launch failed: {e}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.state.update_download_status = Some(format!("Download failed: {e}"));
+                        self.state
+                            .push_toast(format!("Update download failed: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ReconnectDiscordPresence => {
+                *self.rt.last_discord_track.lock().expect("dc last") = None;
+                if let Ok(ipc) = DiscordIpcClient::connect_any(DISCORD_APP_ID) {
+                    *self.rt.discord_ipc.lock().expect("ipc") = Some(ipc);
+                    self.state.discord_status = "Local IPC connected".into();
+                } else if self.rt.discord_gateway.lock().expect("gw").is_some() {
+                    self.state.discord_status = "Gateway connected".into();
+                } else {
+                    self.state.discord_status = "Discord desktop/gateway not active".into();
+                }
+                self.update_discord_presence();
+                Task::none()
+            }
+            Message::BeginRecordHotkey(action) => {
+                self.state.recording_hotkey_for = Some(action);
+                Task::none()
+            }
+            Message::CancelRecordHotkey => {
+                self.state.recording_hotkey_for = None;
+                Task::none()
+            }
+            Message::ResetDefaultHotkeys => {
+                self.state.global_hotkeys = default_global_hotkeys();
+                save_global_hotkeys(&self.state.ctrl, &self.state.global_hotkeys);
+                let enabled = self
+                    .state
+                    .ctrl
+                    .settings
+                    .get_bool(GLOBAL_HOTKEYS_ENABLED, true);
+                self.state.hotkey_conflicts = self
+                    .rt
+                    .hotkey_manager
+                    .lock()
+                    .expect("hk")
+                    .apply(enabled, &self.state.global_hotkeys);
+                self.state.push_toast("Reset global hotkeys to defaults");
+                Task::none()
+            }
+            Message::GlobalHotkeyTriggered(action) => self.handle_global_hotkey(action),
+            Message::TrayCommand(cmd) => self.handle_tray_command(cmd),
+            Message::SmtcEvent(ev) => self.handle_smtc_event(ev),
+            Message::TaskbarEvent(cmd) => self.handle_taskbar_command(cmd),
+            Message::MatugenUpdated(pal) => {
+                self.state.matugen_palette = pal;
+                self.refresh_theme_and_dwm();
+                Task::none()
+            }
+            Message::RestorePayload(payload) => {
+                let mut tasks = Vec::new();
+                if let Some(id) = self.state.main_window {
+                    tasks.push(Task::batch([
+                        window::minimize(id, false),
+                        window::gain_focus(id),
+                    ]));
+                } else {
+                    tasks.push(self.reopen_main_window());
+                }
+                if let Some(uri) = payload {
+                    tasks.push(self.handle_forwarded_uri(&uri));
+                }
+                Task::batch(tasks)
+            }
+            Message::LocalFilesSynced(count, pending_scans) => {
+                self.state.reload_library_snapshots();
+                if let Ok(w) = self.rt.local_watcher.lock() {
+                    w.enqueue_loudness_scan(Arc::clone(&self.state.ctrl), pending_scans);
+                }
+                self.state
+                    .push_toast(format!("Synced {count} changed local track(s)"));
+                Task::none()
+            }
+            Message::LocalLoudnessUpdated => Task::none(),
+            Message::TrackPlaybackCompleted => {
+                self.state.telemetry = self.state.ctrl.player.telemetry();
+                self.handle_track_completion_if_ready()
+                    .unwrap_or_else(Task::none)
+            }
+            Message::ListenTogetherRaw(ev) => {
+                self.process_listen_together_event(ev);
+                Task::none()
+            }
+            Message::DroppedWatchLoaded {
+                song_id,
+                playlist_id,
+                song,
+            } => {
+                if let Some(s) = song {
+                    return self.update(Message::PlaySongList {
+                        songs: vec![s],
+                        start_index: 0,
+                        source_title: Some("Dropped Link".into()),
+                        playlist_id,
+                    });
+                }
+                let fallback = SongItem {
+                    id: song_id.clone(),
+                    title: format!("YouTube Music ({song_id})"),
+                    custom_title: None,
+                    custom_artist: None,
+                    thumbnail: Some(format!("https://i.ytimg.com/vi/{song_id}/hqdefault.jpg")),
+                    artists: Vec::new(),
+                    album: None,
+                    duration: None,
+                    is_explicit: false,
+                    playlist_set_video_id: None,
+                    endpoint_params: None,
+                    library_add_token: None,
+                    library_remove_token: None,
+                    music_video_type: None,
+                    explicitness: None,
+                    is_unavailable: false,
+                    is_uploaded: false,
+                    is_local: false,
+                    year: None,
+                    upload_entity_id: None,
+                    play_count_text: None,
+                    is_new: false,
+                    podcast_id: None,
+                };
+                self.update(Message::PlaySongList {
+                    songs: vec![fallback],
+                    start_index: 0,
+                    source_title: Some("Dropped Link".into()),
+                    playlist_id,
+                })
+            }
             Message::MinimizeMainWindow => {
                 self.state.window_minimized = true;
                 self.state
@@ -676,6 +1218,8 @@ impl DesktopApp {
                 if let Some(prev) = self.state.back_stack.pop() {
                     let cur = std::mem::replace(&mut self.state.destination, prev.clone());
                     self.state.forward_stack.push(cur);
+                    self.state.page_fade_anim = 0.0;
+                    self.state.page_transition_dir = -1;
                     return self.ensure_destination_loaded(&prev);
                 }
                 Task::none()
@@ -684,6 +1228,8 @@ impl DesktopApp {
                 if let Some(next) = self.state.forward_stack.pop() {
                     let cur = std::mem::replace(&mut self.state.destination, next.clone());
                     self.state.back_stack.push(cur);
+                    self.state.page_fade_anim = 0.0;
+                    self.state.page_transition_dir = 1;
                     return self.ensure_destination_loaded(&next);
                 }
                 Task::none()
@@ -872,6 +1418,7 @@ impl DesktopApp {
             }
             Message::SetSearchFilter(f) => {
                 self.state.search_filter = f;
+                self.state.scroll_offsets.remove("search:main");
                 if let NavDestination::Search(ref q) = self.state.destination {
                     return self.run_search(q.clone(), f);
                 }
@@ -879,6 +1426,7 @@ impl DesktopApp {
             }
             Message::SearchLoaded(res) => {
                 self.state.search_loading = false;
+                self.state.scroll_offsets.remove("search:main");
                 match res {
                     Ok((q, filter, summary, filtered_page)) => {
                         self.state.search_query = q;
@@ -914,7 +1462,10 @@ impl DesktopApp {
                 self.fetch_missing_covers(urls)
             }
             Message::SelectLibraryTab(t) => {
-                self.state.library_tab = t;
+                if self.state.library_tab != t {
+                    self.state.library_tab = t;
+                    self.state.page_fade_anim = 0.0;
+                }
                 Task::none()
             }
             Message::ToggleLibraryGrid => {
@@ -1073,9 +1624,19 @@ impl DesktopApp {
                         self.refresh_theme_and_dwm();
                     }
                     if let Some(pre) = preblurred {
-                        self.state.previous_preblurred = self.state.current_preblurred.take();
-                        self.state.current_preblurred = Some(pre);
-                        self.state.artwork_crossfade = 0.0;
+                        if self.state.software_renderer {
+                            self.state.current_preblurred_img = Some(ImageHandle::from_rgba(
+                                PADDED_TEX_DIM,
+                                PADDED_TEX_DIM,
+                                (*pre.rgba_padded).clone(),
+                            ));
+                            self.state.previous_preblurred = None;
+                            self.state.current_preblurred = None;
+                        } else {
+                            self.state.previous_preblurred = self.state.current_preblurred.take();
+                            self.state.current_preblurred = Some(pre);
+                            self.state.artwork_crossfade = 0.0;
+                        }
                     }
                 }
                 Task::none()
@@ -1193,10 +1754,17 @@ impl DesktopApp {
                 let dur = self.state.telemetry.duration_ms.max(0);
                 let target = ((dur as f64) * f64::from(frac.clamp(0.0, 1.0))).round() as i64;
                 self.state.ctrl.player.seek_ms(target);
+                self.state.telemetry.position_ms = target;
+                *self.rt.last_discord_track.lock().expect("dc last") = None;
+                self.update_discord_presence();
                 Task::none()
             }
             Message::SeekToMs(ms) => {
-                self.state.ctrl.player.seek_ms(ms.max(0));
+                let target = ms.max(0);
+                self.state.ctrl.player.seek_ms(target);
+                self.state.telemetry.position_ms = target;
+                *self.rt.last_discord_track.lock().expect("dc last") = None;
+                self.update_discord_presence();
                 Task::none()
             }
             Message::SetVolume(vol) => {
@@ -1283,10 +1851,18 @@ impl DesktopApp {
                     }
                 }
             }
-            Message::RadioContinuationLoaded(_seed_id, items, cont) => {
-                {
+            Message::RadioContinuationLoaded(seed_id, items, cont) => {
+                let appended = {
                     let mut q = self.state.ctrl.queue.lock().expect("queue lock");
-                    q.append_recommendations(items.clone(), cont);
+                    if !q.is_locked() && q.items().iter().any(|e| e.song.id == seed_id) {
+                        q.append_recommendations(items.clone(), cont);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !appended {
+                    return Task::none();
                 }
                 self.state.sync_queue_snapshot();
                 let urls: Vec<String> = items.iter().filter_map(|s| s.thumbnail.clone()).collect();
@@ -1452,7 +2028,11 @@ impl DesktopApp {
             }
             Message::ScanLocalAudioFolder => {
                 if let Some(folder) = pick_folder("Select Local Audio Folder") {
-                    let count = scan_local_folder_into_db(&self.state.ctrl, &folder);
+                    let scanned = scan_folder_collect_pending(&self.state.ctrl, &folder);
+                    let count = scanned.len();
+                    if let Ok(w) = self.rt.local_watcher.lock() {
+                        w.enqueue_loudness_scan(Arc::clone(&self.state.ctrl), scanned);
+                    }
                     self.state.reload_library_snapshots();
                     self.state
                         .push_toast(format!("Imported {count} local audio track(s)"));
@@ -1947,6 +2527,25 @@ impl DesktopApp {
             Message::SetBoolSetting(k, v) => {
                 self.state.ctrl.settings.set_bool(k, v);
                 self.state.ctrl.sync_settings_to_innertube_and_player();
+                if k == GLOBAL_HOTKEYS_ENABLED {
+                    self.state.hotkey_conflicts = self
+                        .rt
+                        .hotkey_manager
+                        .lock()
+                        .expect("hk")
+                        .apply(v, &self.state.global_hotkeys);
+                } else if k == WATCH_LOCAL_AUDIO_FOLDERS
+                    && let Ok(mut w) = self.rt.local_watcher.lock()
+                {
+                    w.reload_folders(&self.state.ctrl);
+                } else if k == "discordEnabled" {
+                    *self.rt.last_discord_track.lock().expect("dc last") = None;
+                    if v {
+                        self.update_discord_presence();
+                    } else {
+                        self.clear_discord_presence();
+                    }
+                }
                 Task::none()
             }
             Message::SetStringSetting(k, v) => {
@@ -2631,9 +3230,16 @@ impl DesktopApp {
                 )
             }
             Message::ScrobblesFlushed(res) => {
+                self.state.pending_scrobble_count = self.state.ctrl.pending_scrobble_count();
                 match res {
-                    Ok(m) => self.state.push_toast(m),
-                    Err(e) => self.state.push_toast(format!("Scrobble flush error: {e}")),
+                    Ok(m) => {
+                        self.state.last_scrobble_status = m.clone();
+                        self.state.push_toast(m);
+                    }
+                    Err(e) => {
+                        self.state.last_scrobble_status = format!("Error: {e}");
+                        self.state.push_toast(format!("Scrobble flush error: {e}"));
+                    }
                 }
                 Task::none()
             }
@@ -2720,9 +3326,46 @@ impl DesktopApp {
 
         if self.state.artwork_crossfade < 1.0 {
             self.state.artwork_crossfade = (self.state.artwork_crossfade + dt * 2.6).min(1.0);
+            if self.state.artwork_crossfade >= 0.999 {
+                self.state.artwork_crossfade = 1.0;
+                self.state.previous_preblurred = None;
+            }
         }
         if self.state.page_fade_anim < 1.0 {
-            self.state.page_fade_anim = (self.state.page_fade_anim + dt * 6.0).min(1.0);
+            self.state.page_fade_anim = (self.state.page_fade_anim + dt * 5.2).min(1.0);
+            if self.state.page_fade_anim >= 0.999 {
+                self.state.page_fade_anim = 1.0;
+            }
+        }
+
+        // Smooth zero-reflow card hover easing (~180 ms rise / decay; auto-prunes settled entries)
+        let active_hover = self.state.hovered_card_key.clone();
+        self.state.hover_anims.retain(|key, val| {
+            let target = if active_hover.as_deref() == Some(key.as_str()) {
+                1.0
+            } else {
+                0.0
+            };
+            *val = state::smooth_exp_lerp(*val, target, 18.0, dt);
+            if (target - *val).abs() < 0.004 {
+                *val = target;
+            }
+            *val > 0.002
+        });
+
+        // Snap settled layout/wave animations so has_active_animations() drops to 0 FPS immediately
+        let target_sb = self.state.sidebar_target_width();
+        if (self.state.sidebar_width_anim - target_sb).abs() <= 0.5 {
+            self.state.sidebar_width_anim = target_sb;
+        }
+        if (self.state.right_panel_anim - target_rp).abs() <= 0.005 {
+            self.state.right_panel_anim = target_rp;
+        }
+        if (self.state.wave_amplitude_anim - target_wave).abs() <= 0.005 {
+            self.state.wave_amplitude_anim = target_wave;
+        }
+        if (self.state.play_morph_anim - target_wave).abs() <= 0.005 {
+            self.state.play_morph_anim = target_wave;
         }
 
         if let Some((_, at)) = self.state.toast_message {
@@ -2812,8 +3455,9 @@ impl DesktopApp {
                 tasks.push(Task::perform(
                     async move {
                         ctrl.record_play_and_scrobble(&song_scrobble, pos).await;
+                        ctrl.pending_scrobble_count()
                     },
-                    |_| Message::Noop,
+                    |cnt| Message::SetI32Setting("pendingScrobbleUiCount", cnt as i32),
                 ));
             }
             if dur > 15_000
@@ -2840,156 +3484,11 @@ impl DesktopApp {
         }
 
         // Track completion (consume atomically so async track resolution never skips repeatedly)
-        if !self.state.stream_loading && self.state.ctrl.player.consume_completion() {
-            self.state.telemetry.is_completed = false;
-            let stop_after = {
-                let mut st = self.state.ctrl.sleep_timer.lock().expect("sleep timer");
-                let stop = st.stop_on_song_end();
-                if stop {
-                    st.cancel();
-                }
-                stop
-            };
-            if stop_after {
-                self.state.ctrl.player.stop();
-                self.state.push_toast("Stopped playback at end of song");
-                self.broadcast_smtc();
-            } else {
-                let keep_paused = self.state.ctrl.settings.keep_paused_on_song_change();
-                let next_task = self.advance_track_internal(!keep_paused);
-                tasks.push(next_task);
-            }
+        if let Some(next_task) = self.handle_track_completion_if_ready() {
+            tasks.push(next_task);
         }
 
-        // Tray commands
-        let mut tray_cmds = Vec::new();
-        if let Ok(mut rx) = self.rt.tray_rx.lock() {
-            while let Ok(cmd) = rx.try_recv() {
-                tray_cmds.push(cmd);
-            }
-        }
-        for cmd in tray_cmds {
-            match cmd {
-                TrayCommand::ShowHide => {
-                    self.state.window_minimized = false;
-                    if let Some(id) = self.state.main_window {
-                        tasks.push(Task::batch([
-                            window::minimize(id, false),
-                            window::gain_focus(id),
-                        ]));
-                    } else {
-                        tasks.push(self.reopen_main_window());
-                    }
-                }
-                TrayCommand::PlayPause => tasks.push(self.toggle_play_pause()),
-                TrayCommand::Previous => tasks.push(self.step_previous_track()),
-                TrayCommand::Next => tasks.push(self.advance_next_track()),
-                TrayCommand::ToggleMiniplayer => tasks.push(self.update(Message::ToggleMiniplayer)),
-                TrayCommand::Quit => {
-                    self.perform_clean_shutdown();
-                    return iced::exit();
-                }
-            }
-        }
-
-        // SMTC events
-        let mut smtc_events = Vec::new();
-        if let Ok(mut rx) = self.rt.smtc_rx.lock() {
-            while let Ok(ev) = rx.try_recv() {
-                smtc_events.push(ev);
-            }
-        }
-        for ev in smtc_events {
-            match ev {
-                SmtcButtonEvent::Play => {
-                    self.state.ctrl.player.play();
-                    self.broadcast_smtc();
-                }
-                SmtcButtonEvent::Pause => {
-                    self.state.ctrl.player.pause();
-                    self.broadcast_smtc();
-                }
-                SmtcButtonEvent::Stop => self.state.ctrl.player.stop(),
-                SmtcButtonEvent::Next => tasks.push(self.advance_next_track()),
-                SmtcButtonEvent::Previous => tasks.push(self.step_previous_track()),
-                SmtcButtonEvent::FastForward => {
-                    self.state
-                        .ctrl
-                        .player
-                        .seek_ms(self.state.telemetry.position_ms + 10_000);
-                }
-                SmtcButtonEvent::Rewind => {
-                    self.state
-                        .ctrl
-                        .player
-                        .seek_ms((self.state.telemetry.position_ms - 10_000).max(0));
-                }
-            }
-        }
-
-        // Taskbar thumb toolbar events
-        let mut tb_cmds = Vec::new();
-        if let Ok(mut rx) = self.rt.taskbar_rx.lock() {
-            while let Ok(ev) = rx.try_recv() {
-                tb_cmds.push(ev);
-            }
-        }
-        for cmd in tb_cmds {
-            match cmd {
-                TaskbarCommand::PlayPause => tasks.push(self.toggle_play_pause()),
-                TaskbarCommand::Previous => tasks.push(self.step_previous_track()),
-                TaskbarCommand::Next => tasks.push(self.advance_next_track()),
-            }
-        }
-
-        // Matugen palette live updates
-        let matugen_updated = if let Ok(mut rx) = self.rt.matugen_rx.lock() {
-            let mut updated = false;
-            while let Ok(pal_opt) = rx.try_recv() {
-                self.state.matugen_palette = pal_opt;
-                updated = true;
-            }
-            updated
-        } else {
-            false
-        };
-        if matugen_updated {
-            self.refresh_theme_and_dwm();
-        }
-
-        // Single-instance restore / URI scheme forwarding
-        let mut restore_payloads = Vec::new();
-        if let Ok(mut rx) = self.rt.restore_rx.lock() {
-            while let Ok(p) = rx.try_recv() {
-                restore_payloads.push(p);
-            }
-        }
-        for payload in restore_payloads {
-            if let Some(id) = self.state.main_window {
-                tasks.push(Task::batch([
-                    window::minimize(id, false),
-                    window::gain_focus(id),
-                ]));
-            } else {
-                tasks.push(self.reopen_main_window());
-            }
-            if let Some(uri) = payload {
-                tasks.push(self.handle_forwarded_uri(&uri));
-            }
-        }
-
-        // Listen Together incoming events
-        let mut lt_events = Vec::new();
-        if let Ok(mut rx) = self.rt.lt_rx.lock() {
-            while let Ok(ev) = rx.try_recv() {
-                lt_events.push(ev);
-            }
-        }
-        for ev in lt_events {
-            self.process_listen_together_event(ev);
-        }
-
-        // Periodic SMTC / Taskbar progress refresh (every ~500 ms)
+        // Periodic SMTC / Taskbar progress refresh (every ~500 ms while playing)
         if self.rt.last_smtc_update.elapsed() >= Duration::from_millis(500) {
             self.rt.last_smtc_update = Instant::now();
             self.update_playback_indicators();
@@ -3002,9 +3501,95 @@ impl DesktopApp {
         }
     }
 
+    fn handle_tray_command(&mut self, cmd: TrayCommand) -> Task<Message> {
+        match cmd {
+            TrayCommand::ShowHide => {
+                self.state.window_minimized = false;
+                if let Some(id) = self.state.main_window {
+                    Task::batch([window::minimize(id, false), window::gain_focus(id)])
+                } else {
+                    self.reopen_main_window()
+                }
+            }
+            TrayCommand::PlayPause => self.toggle_play_pause(),
+            TrayCommand::Previous => self.step_previous_track(),
+            TrayCommand::Next => self.advance_next_track(),
+            TrayCommand::ToggleMiniplayer => self.update(Message::ToggleMiniplayer),
+            TrayCommand::Quit => {
+                self.perform_clean_shutdown();
+                iced::exit()
+            }
+        }
+    }
+
+    fn handle_smtc_event(&mut self, ev: SmtcButtonEvent) -> Task<Message> {
+        match ev {
+            SmtcButtonEvent::Play => {
+                self.state.ctrl.player.play();
+                self.broadcast_smtc();
+                Task::none()
+            }
+            SmtcButtonEvent::Pause => {
+                self.state.ctrl.player.pause();
+                self.broadcast_smtc();
+                Task::none()
+            }
+            SmtcButtonEvent::Stop => {
+                self.state.ctrl.player.stop();
+                Task::none()
+            }
+            SmtcButtonEvent::Next => self.advance_next_track(),
+            SmtcButtonEvent::Previous => self.step_previous_track(),
+            SmtcButtonEvent::FastForward => {
+                self.state
+                    .ctrl
+                    .player
+                    .seek_ms(self.state.telemetry.position_ms + 10_000);
+                Task::none()
+            }
+            SmtcButtonEvent::Rewind => {
+                self.state
+                    .ctrl
+                    .player
+                    .seek_ms((self.state.telemetry.position_ms - 10_000).max(0));
+                Task::none()
+            }
+        }
+    }
+
+    fn handle_taskbar_command(&mut self, cmd: TaskbarCommand) -> Task<Message> {
+        match cmd {
+            TaskbarCommand::PlayPause => self.toggle_play_pause(),
+            TaskbarCommand::Previous => self.step_previous_track(),
+            TaskbarCommand::Next => self.advance_next_track(),
+        }
+    }
+
+    fn handle_global_hotkey(&mut self, action: GlobalHotkeyAction) -> Task<Message> {
+        match action {
+            GlobalHotkeyAction::PlayPause => self.toggle_play_pause(),
+            GlobalHotkeyAction::NextTrack => self.advance_next_track(),
+            GlobalHotkeyAction::PreviousTrack => self.step_previous_track(),
+            GlobalHotkeyAction::ToggleLyricsOverlay => self.update(Message::ToggleLyricsOverlay),
+            GlobalHotkeyAction::ToggleMiniplayer => self.update(Message::ToggleMiniplayer),
+            GlobalHotkeyAction::VolumeUp => {
+                self.update(Message::SetVolume(self.state.volume + 0.06))
+            }
+            GlobalHotkeyAction::VolumeDown => {
+                self.update(Message::SetVolume(self.state.volume - 0.06))
+            }
+            GlobalHotkeyAction::MuteToggle => self.update(Message::ToggleMute),
+        }
+    }
+
     fn handle_window_event(&mut self, id: window::Id, ev: window::Event) -> Task<Message> {
         match ev {
             window::Event::CloseRequested => {
+                if Some(id) == self.state.lyrics_window {
+                    self.state.lyrics_window = None;
+                    *self.rt.lyrics_hwnd_slot.lock().expect("lyrics hwnd") = None;
+                    return window::close(id);
+                }
                 if Some(id) == self.state.mini_window {
                     self.state.mini_window = None;
                     return window::close(id);
@@ -3023,6 +3608,9 @@ impl DesktopApp {
             window::Event::Resized(size) => {
                 if Some(id) == self.state.main_window {
                     self.state.window_minimized = size.width < 1.0 || size.height < 1.0;
+                    if !self.state.window_minimized {
+                        self.state.main_viewport_height = (size.height - 150.0).max(240.0);
+                    }
                     if !self.state.main_fullscreen && !self.state.window_minimized {
                         self.state
                             .ctrl
@@ -3035,6 +3623,18 @@ impl DesktopApp {
                     }
                 }
                 Task::none()
+            }
+            window::Event::FileHovered(_) => {
+                self.state.drop_overlay_active = true;
+                Task::none()
+            }
+            window::Event::FilesHoveredLeft => {
+                self.state.drop_overlay_active = false;
+                Task::none()
+            }
+            window::Event::FileDropped(path) => {
+                self.state.drop_overlay_active = false;
+                self.handle_file_dropped(path)
             }
             _ => Task::none(),
         }
@@ -3060,6 +3660,36 @@ impl DesktopApp {
         physical: keyboard::key::Physical,
         mods: keyboard::Modifiers,
     ) -> Task<Message> {
+        if let Some(target_action) = self.state.recording_hotkey_for {
+            if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+                self.state.recording_hotkey_for = None;
+                return Task::none();
+            }
+            if let Some(combo) = key_event_to_hotkey_combo(&key, mods)
+                && parse_hotkey_combo(&combo).is_some()
+            {
+                self.state.recording_hotkey_for = None;
+                self.state
+                    .global_hotkeys
+                    .insert(target_action, combo.clone());
+                save_global_hotkeys(&self.state.ctrl, &self.state.global_hotkeys);
+                let enabled = self
+                    .state
+                    .ctrl
+                    .settings
+                    .get_bool(GLOBAL_HOTKEYS_ENABLED, true);
+                self.state.hotkey_conflicts = self
+                    .rt
+                    .hotkey_manager
+                    .lock()
+                    .expect("hk")
+                    .apply(enabled, &self.state.global_hotkeys);
+                self.state
+                    .push_toast(format!("Bound {} to {combo}", target_action.label()));
+            }
+            return Task::none();
+        }
+
         let seek_secs = i64::from(
             self.state
                 .ctrl
@@ -3378,6 +4008,30 @@ impl DesktopApp {
         self.advance_track_internal(true)
     }
 
+    fn handle_track_completion_if_ready(&mut self) -> Option<Task<Message>> {
+        if self.state.stream_loading || !self.state.ctrl.player.consume_completion() {
+            return None;
+        }
+        self.state.telemetry.is_completed = false;
+        let stop_after = {
+            let mut st = self.state.ctrl.sleep_timer.lock().expect("sleep timer");
+            let stop = st.stop_on_song_end();
+            if stop {
+                st.cancel();
+            }
+            stop
+        };
+        if stop_after {
+            self.state.ctrl.player.stop();
+            self.state.push_toast("Stopped playback at end of song");
+            self.broadcast_smtc();
+            Some(Task::none())
+        } else {
+            let keep_paused = self.state.ctrl.settings.keep_paused_on_song_change();
+            Some(self.advance_track_internal(!keep_paused))
+        }
+    }
+
     fn advance_track_internal(&mut self, autoplay: bool) -> Task<Message> {
         let advanced = {
             let mut q = self.state.ctrl.queue.lock().expect("queue lock");
@@ -3475,29 +4129,52 @@ impl DesktopApp {
             }
         }
 
-        // Queue radio continuation if nearing end of queue
-        let (should_radio, sid, pl_id, cont) = {
+        // Build an Up Next queue line automatically so playback continues seamlessly after track 1.
+        let (locked, len, cur, sid, pl_id, cont) = {
             let q = self.state.ctrl.queue.lock().expect("queue lock");
-            let len = q.items().len();
-            let cur = q.current_index().unwrap_or(0);
             (
-                cur + 2 >= len,
+                q.is_locked(),
+                q.items().len(),
+                q.current_index().unwrap_or(0),
                 song.id.clone(),
                 q.playlist_id.clone(),
                 q.continuation.clone(),
             )
         };
-        if should_radio && !song.is_local {
+        if !locked && song.is_local && len <= 1 {
+            let up_next: Vec<SongItem> = self
+                .state
+                .lib_songs
+                .iter()
+                .filter(|row| row.song.id != sid)
+                .map(metrolist_core::AppController::song_item_from_db)
+                .filter(|s| !s.is_unavailable)
+                .take(25)
+                .collect();
+            if !up_next.is_empty() {
+                {
+                    let mut q = self.state.ctrl.queue.lock().expect("queue lock");
+                    q.enqueue_end(up_next, Some("Up Next".into()));
+                }
+                self.state.sync_queue_snapshot();
+            }
+        } else if !locked && (len <= 1 || cur + 3 >= len) && !song.is_local {
             let ctrl_rad = Arc::clone(&self.state.ctrl);
             tasks.push(Task::perform(
                 async move {
-                    match ctrl_rad
+                    let first = ctrl_rad
                         .youtube
                         .next_up(Some(&sid), pl_id.as_deref(), None, cont.as_deref())
-                        .await
-                    {
-                        Ok((items, next_c)) => (sid, items, next_c),
-                        Err(_) => (sid, Vec::new(), None),
+                        .await;
+                    match first {
+                        Ok((items, next_c)) if !items.is_empty() => (sid, items, next_c),
+                        _ if pl_id.is_some() || cont.is_some() => {
+                            match ctrl_rad.youtube.next_up(Some(&sid), None, None, None).await {
+                                Ok((items, next_c)) => (sid, items, next_c),
+                                Err(_) => (sid, Vec::new(), None),
+                            }
+                        }
+                        _ => (sid, Vec::new(), None),
                     }
                 },
                 |(s, items, c)| Message::RadioContinuationLoaded(s, items, c),
@@ -3535,10 +4212,14 @@ impl DesktopApp {
             Arc::clone(COVER_SEMAPHORE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(6))));
         let mut tasks = Vec::new();
         for url in urls.into_iter().take(24) {
-            if url.is_empty()
-                || self.state.cover_handles.contains_key(&url)
-                || self.state.pending_cover_fetches.contains(&url)
-            {
+            if url.is_empty() {
+                continue;
+            }
+            if self.state.cover_handles.contains_key(&url) {
+                self.state.touch_cover(&url);
+                continue;
+            }
+            if self.state.pending_cover_fetches.contains(&url) {
                 continue;
             }
             self.state.pending_cover_fetches.insert(url.clone());
@@ -3551,7 +4232,7 @@ impl DesktopApp {
                         return (url, ImageHandle::from_bytes(Vec::new()), false);
                     };
                     let handle = tokio::task::spawn_blocking(move || {
-                        assets::decode_resized_handle(&bytes, 160)
+                        assets::decode_resized_handle(&bytes, 128)
                     })
                     .await
                     .unwrap_or_else(|_| ImageHandle::from_bytes(Vec::new()));
@@ -3984,10 +4665,139 @@ impl DesktopApp {
             level: window::Level::AlwaysOnTop,
             exit_on_close_request: false,
             icon: make_window_icon(),
+            platform_specific: window_platform_specific(),
             ..Default::default()
         });
         self.state.mini_window = Some(id);
         task.map(Message::MiniWindowOpened)
+    }
+
+    fn open_lyrics_overlay_window(&mut self) -> Task<Message> {
+        if let Some(lid) = self.state.lyrics_window {
+            return window::gain_focus(lid);
+        }
+        let (id, task) = window::open(window::Settings {
+            size: Size::new(500.0, 122.0),
+            min_size: Some(Size::new(320.0, 88.0)),
+            decorations: false,
+            transparent: true,
+            resizable: true,
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            icon: make_window_icon(),
+            platform_specific: window_platform_specific(),
+            ..Default::default()
+        });
+        self.state.lyrics_window = Some(id);
+        task.map(Message::LyricsWindowOpened)
+    }
+
+    fn clear_discord_presence(&self) {
+        if let Ok(mut guard) = self.rt.discord_ipc.lock()
+            && let Some(ref mut ipc) = *guard
+        {
+            let _ = ipc.set_activity(None, true);
+        }
+        if let Some(gw) = self.rt.discord_gateway.lock().expect("gw").clone() {
+            let empty_frame = serde_json::json!({
+                "op": 3,
+                "d": { "since": null, "activities": [], "status": "online", "afk": false }
+            })
+            .to_string();
+            tokio::spawn(async move {
+                let _ = gw.send_presence(empty_frame).await;
+            });
+        }
+    }
+
+    fn handle_file_dropped(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        if path.is_dir() {
+            let scanned = scan_folder_collect_pending(&self.state.ctrl, &path);
+            let cnt = scanned.len();
+            let first_song = scanned
+                .first()
+                .map(|(_, p)| import_single_local_file(&self.state.ctrl, p));
+            if let Ok(w) = self.rt.local_watcher.lock() {
+                w.enqueue_loudness_scan(Arc::clone(&self.state.ctrl), scanned);
+            }
+            self.state.reload_library_snapshots();
+            if let Some(song) = first_song {
+                self.state
+                    .push_toast(format!("Imported {cnt} local track(s) from dropped folder"));
+                return self.update(Message::PlaySongList {
+                    songs: vec![song],
+                    start_index: 0,
+                    source_title: Some("Dropped Folder".into()),
+                    playlist_id: None,
+                });
+            }
+            self.state
+                .push_toast("No supported audio files found in dropped folder");
+            return Task::none();
+        }
+
+        if is_local_audio_file(&path) {
+            let song = import_single_local_file(&self.state.ctrl, &path);
+            if let Ok(w) = self.rt.local_watcher.lock() {
+                w.enqueue_loudness_scan(
+                    Arc::clone(&self.state.ctrl),
+                    vec![(song.id.clone(), path)],
+                );
+            }
+            self.state.reload_library_snapshots();
+            self.state
+                .push_toast(format!("Playing local file: {}", song.title));
+            return self.update(Message::PlaySongList {
+                songs: vec![song],
+                start_index: 0,
+                source_title: Some("Dropped Audio".into()),
+                playlist_id: None,
+            });
+        }
+
+        if let Some(raw_url) = parse_dropped_url_file(&path)
+            && let Some(target) = parse_youtube_music_url(&raw_url)
+        {
+            return match target {
+                DroppedUrlTarget::Watch {
+                    video_id,
+                    playlist_id,
+                } => {
+                    let ctrl = Arc::clone(&self.state.ctrl);
+                    self.state
+                        .push_toast(format!("Opening YouTube Music track {video_id}..."));
+                    Task::perform(
+                        async move {
+                            let song = ctrl
+                                .youtube
+                                .next_up(Some(&video_id), None, None, None)
+                                .await
+                                .ok()
+                                .and_then(|(items, _)| items.into_iter().next());
+                            (video_id, playlist_id, song)
+                        },
+                        |(song_id, playlist_id, song)| Message::DroppedWatchLoaded {
+                            song_id,
+                            playlist_id,
+                            song,
+                        },
+                    )
+                }
+                DroppedUrlTarget::Playlist { id } => self.navigate_to(NavDestination::Playlist {
+                    id,
+                    title: "Dropped Playlist".into(),
+                }),
+                DroppedUrlTarget::Browse { id } => self.navigate_to(NavDestination::Browse {
+                    id,
+                    title: "Dropped Page".into(),
+                    params: None,
+                }),
+            };
+        }
+
+        self.state
+            .push_toast("Unsupported dropped item (drop audio files, folders, or .url files)");
+        Task::none()
     }
 
     fn reopen_main_window(&mut self) -> Task<Message> {
@@ -3999,6 +4809,7 @@ impl DesktopApp {
             decorations: enable_sys_frame,
             exit_on_close_request: false,
             icon: make_window_icon(),
+            platform_specific: window_platform_specific(),
             ..Default::default()
         });
         self.state.main_window = Some(id);
@@ -4077,92 +4888,92 @@ fn open_system_browser(url: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn build_local_song_item(path: &Path) -> SongItem {
-    let title = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Local Track")
-        .to_string();
-    let path_str = path.to_string_lossy().to_string();
-    let mut id = format!(
-        "local_{}",
-        metrolist_core::cache::sanitize_filename_component(&title)
-    );
-    if id.len() < 12 {
-        id.push_str(&format!("_{}", path_str.len()));
-    }
-    SongItem {
-        id,
-        title,
-        custom_title: None,
-        custom_artist: None,
-        thumbnail: None,
-        artists: vec![ArtistTiny {
-            id: None,
-            name: "Local File".into(),
-            thumbnail: None,
-        }],
-        album: None,
-        duration: None,
-        is_explicit: false,
-        playlist_set_video_id: None,
-        endpoint_params: Some(path_str),
-        library_add_token: None,
-        library_remove_token: None,
-        music_video_type: None,
-        explicitness: None,
-        is_unavailable: false,
-        is_uploaded: false,
-        is_local: true,
-        year: None,
-        upload_entity_id: None,
-        play_count_text: None,
-        is_new: false,
-        podcast_id: None,
-    }
-}
-
-fn scan_local_folder_into_db(ctrl: &AppController, folder: &Path) -> usize {
-    let mut count = 0usize;
-    let mut stack = vec![folder.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if is_local_audio_file(&path) {
-                let item = build_local_song_item(&path);
-                let mut entity = SongEntity::new(&item.id, &item.title);
-                entity.is_local = true;
-                entity.in_library = Some(now_epoch_ms());
-                let _ = ctrl.db.with_conn(|c| {
-                    upsert_song(c, &entity)?;
-                    upsert_format(
-                        c,
-                        &FormatEntity {
-                            id: item.id.clone(),
-                            itag: 0,
-                            mime_type: "audio/local".into(),
-                            codecs: "local".into(),
-                            bitrate: 0,
-                            sample_rate: None,
-                            content_length: entry.metadata().map(|m| m.len() as i64).unwrap_or(0),
-                            loudness_db: None,
-                            perceptual_loudness_db: None,
-                            playback_url: Some(path.to_string_lossy().to_string()),
-                        },
-                    )
-                });
-                count += 1;
+fn load_global_hotkeys(ctrl: &AppController) -> HashMap<GlobalHotkeyAction, String> {
+    let mut map = default_global_hotkeys();
+    let raw = ctrl.settings.get_string(GLOBAL_HOTKEYS_JSON, "");
+    if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+        for &act in GlobalHotkeyAction::ALL {
+            if let Some(combo) = parsed.get(act.key_name())
+                && !combo.trim().is_empty()
+            {
+                map.insert(act, combo.clone());
             }
         }
     }
-    count
+    map
+}
+
+fn save_global_hotkeys(ctrl: &AppController, map: &HashMap<GlobalHotkeyAction, String>) {
+    let serialized: HashMap<&str, &str> = map
+        .iter()
+        .map(|(k, v)| (k.key_name(), v.as_str()))
+        .collect();
+    if let Ok(json) = serde_json::to_string(&serialized) {
+        ctrl.settings.set_string(GLOBAL_HOTKEYS_JSON, json);
+        let _ = ctrl.settings.flush();
+    }
+}
+
+fn key_event_to_hotkey_combo(key: &keyboard::Key, mods: keyboard::Modifiers) -> Option<String> {
+    use keyboard::key::Named;
+    let key_label = match key.as_ref() {
+        keyboard::Key::Named(Named::Space) => "Space".to_string(),
+        keyboard::Key::Named(Named::ArrowLeft) => "Left".to_string(),
+        keyboard::Key::Named(Named::ArrowUp) => "Up".to_string(),
+        keyboard::Key::Named(Named::ArrowRight) => "Right".to_string(),
+        keyboard::Key::Named(Named::ArrowDown) => "Down".to_string(),
+        keyboard::Key::Named(Named::Enter) => "Enter".to_string(),
+        keyboard::Key::Named(Named::Home) => "Home".to_string(),
+        keyboard::Key::Named(Named::End) => "End".to_string(),
+        keyboard::Key::Named(Named::PageUp) => "PageUp".to_string(),
+        keyboard::Key::Named(Named::PageDown) => "PageDown".to_string(),
+        keyboard::Key::Named(Named::MediaPlayPause) => "MediaPlayPause".to_string(),
+        keyboard::Key::Named(Named::MediaTrackNext) => "MediaNext".to_string(),
+        keyboard::Key::Named(Named::MediaTrackPrevious) => "MediaPrev".to_string(),
+        keyboard::Key::Named(Named::F1) => "F1".to_string(),
+        keyboard::Key::Named(Named::F2) => "F2".to_string(),
+        keyboard::Key::Named(Named::F3) => "F3".to_string(),
+        keyboard::Key::Named(Named::F4) => "F4".to_string(),
+        keyboard::Key::Named(Named::F5) => "F5".to_string(),
+        keyboard::Key::Named(Named::F6) => "F6".to_string(),
+        keyboard::Key::Named(Named::F7) => "F7".to_string(),
+        keyboard::Key::Named(Named::F8) => "F8".to_string(),
+        keyboard::Key::Named(Named::F9) => "F9".to_string(),
+        keyboard::Key::Named(Named::F10) => "F10".to_string(),
+        keyboard::Key::Named(Named::F11) => "F11".to_string(),
+        keyboard::Key::Named(Named::F12) => "F12".to_string(),
+        keyboard::Key::Character(s) => {
+            let ch = s.chars().next()?;
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase().to_string()
+            } else if ch == '=' || ch == '+' {
+                "Plus".to_string()
+            } else if ch == '-' {
+                "Minus".to_string()
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+
+    let mut parts = Vec::new();
+    if mods.control() {
+        parts.push("Ctrl".to_string());
+    }
+    if mods.alt() {
+        parts.push("Alt".to_string());
+    }
+    if mods.shift() {
+        parts.push("Shift".to_string());
+    }
+    if mods.logo() {
+        parts.push("Win".to_string());
+    }
+    parts.push(key_label);
+    let combo = parts.join("+");
+    let parsed = parse_hotkey_combo(&combo)?;
+    Some(format_hotkey_combo(parsed))
 }
 
 fn speed_dial_from_yt(item: &YTItem, index: i32) -> SpeedDialItem {

@@ -236,6 +236,12 @@ impl AppController {
         };
         self.player
             .set_equalizer(EqualizerConfiguration { profile, preamp_db });
+        let out_dev = self
+            .settings
+            .get_string(metrolist_settings::keys::AUDIO_OUTPUT_DEVICE, "");
+        if !out_dev.trim().is_empty() {
+            self.player.set_output_device(Some(out_dev));
+        }
     }
 
     pub fn content_filter_config(&self) -> ContentFilterConfig {
@@ -1138,6 +1144,21 @@ impl AppController {
     pub async fn check_for_updates(&self, current_version: &str) -> Result<Option<LatestRelease>> {
         let checker = UpdateChecker::new(self.http.clone());
         Ok(checker.check_latest(current_version).await?)
+    }
+
+    pub async fn download_update_asset(&self, url: &str, dest: &Path) -> Result<u64> {
+        let checker = UpdateChecker::new(self.http.clone());
+        Ok(checker.download_windows_asset(url, dest).await?)
+    }
+
+    pub fn pending_scrobble_count(&self) -> usize {
+        self.db
+            .with_conn(|c| {
+                let count: i64 =
+                    c.query_row("SELECT COUNT(*) FROM pending_scrobble", [], |r| r.get(0))?;
+                Ok(usize::try_from(count).unwrap_or(0))
+            })
+            .unwrap_or(0)
     }
 
     pub fn export_backup_to(&self, dest: &Path) -> Result<()> {

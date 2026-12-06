@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use metrolist_win::accent::{parse_matugen_palette, prefers_dark_mode, read_windows_accent_color};
 use metrolist_win::identity::SingleInstanceGuard;
 use metrolist_win::webview::WebLoginTarget;
+#[cfg(windows)]
 use metrolist_win::window_frame::hicon_from_ico_bytes;
 
 #[test]
@@ -107,6 +108,7 @@ fn single_instance_guard_signals_primary() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn rejects_truncated_ico_bytes() {
     assert!(hicon_from_ico_bytes(&[0, 1, 2], 16, 16).is_none());

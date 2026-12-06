@@ -35,9 +35,16 @@ impl AppPaths {
         if compat {
             Self::compat_metrolist()
         } else {
+            #[cfg(windows)]
             let base = windows_local_app_data()
                 .unwrap_or_else(|| user_home_dir().join(".local/share"))
                 .join("Metrolist-Rust-Dev");
+            #[cfg(target_os = "macos")]
+            let base = user_home_dir()
+                .join("Library/Application Support")
+                .join("com.kavesh.metrowave");
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            let base = xdg_or_home("XDG_DATA_HOME", ".local/share").join("metrowave");
             Self::from_isolated_root(base)
         }
     }
@@ -53,20 +60,17 @@ impl AppPaths {
         }
     }
 
-    /// Matches `XdgUtils.kt` and `PlatformSettings.desktop.kt` directory layout on Windows.
+    /// Matches `XdgUtils.kt` and `PlatformSettings.desktop.kt` directory layout.
     pub fn compat_metrolist() -> Self {
-        let home = user_home_dir();
         let xdg_dir = |var: &str, fallback_rel: &str| -> PathBuf {
-            env::var(var)
-                .ok()
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| home.join(fallback_rel))
-                .join("metrolist")
+            xdg_or_home(var, fallback_rel).join("metrolist")
         };
+        #[cfg(windows)]
         let local_app_data = windows_local_app_data()
-            .unwrap_or_else(|| home.join("AppData/Local"))
+            .unwrap_or_else(|| user_home_dir().join("AppData/Local"))
             .join("Metrolist");
+        #[cfg(not(windows))]
+        let local_app_data = xdg_or_home("XDG_DATA_HOME", ".local/share").join("metrolist");
 
         Self {
             mode: ProfileMode::CompatMetrolist,
@@ -103,7 +107,14 @@ impl AppPaths {
     }
 
     pub fn webview_data_dir(&self) -> PathBuf {
-        self.local_app_data_dir.join("WebView2")
+        #[cfg(windows)]
+        {
+            self.local_app_data_dir.join("WebView2")
+        }
+        #[cfg(not(windows))]
+        {
+            self.local_app_data_dir.join("webkit")
+        }
     }
 
     pub fn downloads_dir(&self) -> PathBuf {
@@ -144,13 +155,32 @@ impl AppPaths {
     }
 }
 
-fn user_home_dir() -> PathBuf {
-    env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
+fn xdg_or_home(var: &str, fallback_rel: &str) -> PathBuf {
+    env::var(var)
+        .ok()
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(".").to_path_buf())
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| user_home_dir().join(fallback_rel))
 }
 
+fn user_home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(".").to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(".").to_path_buf())
+    }
+}
+
+#[cfg(windows)]
 fn windows_local_app_data() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

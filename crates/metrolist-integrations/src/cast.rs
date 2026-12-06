@@ -12,7 +12,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
+#[cfg(not(target_os = "android"))]
 use tokio_native_tls::TlsConnector;
+#[cfg(target_os = "android")]
+use tokio_rustls::TlsConnector;
 
 pub const GOOGLE_CAST_PORT: u16 = 8009;
 pub const FCAST_PORT: u16 = 46899;
@@ -519,21 +522,96 @@ pub struct GoogleCastClient {
     shutdown_tx: watch::Sender<bool>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+struct CastAcceptAnyCert;
+
+#[cfg(target_os = "android")]
+impl rustls::client::danger::ServerCertVerifier for CastAcceptAnyCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+async fn connect_cast_tls(host: &str, port: u16) -> Result<tokio_native_tls::TlsStream<TcpStream>> {
+    let tcp = TcpStream::connect((host, port)).await?;
+    let raw_tls = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .map_err(|e| IntegrationsError::Cast(format!("TLS init: {e}")))?;
+    let connector = TlsConnector::from(raw_tls);
+    connector
+        .connect(host, tcp)
+        .await
+        .map_err(|e| IntegrationsError::Cast(format!("Cast TLS connect: {e}")))
+}
+
+#[cfg(target_os = "android")]
+async fn connect_cast_tls(
+    host: &str,
+    port: u16,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    use std::sync::Arc;
+    let tcp = TcpStream::connect((host, port)).await?;
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| IntegrationsError::Cast(format!("TLS init: {e}")))?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(CastAcceptAnyCert))
+    .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(cfg));
+    let server_name =
+        rustls::pki_types::ServerName::try_from(host.to_string()).unwrap_or_else(|_| {
+            rustls::pki_types::ServerName::IpAddress(
+                std::net::IpAddr::V4(Ipv4Addr::LOCALHOST).into(),
+            )
+        });
+    connector
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| IntegrationsError::Cast(format!("Cast TLS connect: {e}")))
+}
+
 impl GoogleCastClient {
     pub async fn connect(
         host: &str,
         port: u16,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CastWireMessage>)> {
-        let tcp = TcpStream::connect((host, port)).await?;
-        let raw_tls = native_tls::TlsConnector::builder()
-            .danger_accept_invalid_certs(true)
-            .build()
-            .map_err(|e| IntegrationsError::Cast(format!("TLS init: {e}")))?;
-        let connector = TlsConnector::from(raw_tls);
-        let tls = connector
-            .connect(host, tcp)
-            .await
-            .map_err(|e| IntegrationsError::Cast(format!("Cast TLS connect: {e}")))?;
+        let tls = connect_cast_tls(host, port).await?;
 
         let (mut reader, mut writer) = tokio::io::split(tls);
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<CastWireMessage>(32);

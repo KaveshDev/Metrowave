@@ -1,21 +1,33 @@
+#[cfg(not(target_os = "android"))]
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+#[cfg(not(target_os = "android"))]
+use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_os = "android"))]
+use std::time::Instant;
 
+#[cfg(not(target_os = "android"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_os = "android"))]
 use cpal::{BufferSize, ErrorKind, SampleFormat, Stream, StreamConfig};
 use metrolist_settings::LoudnessLevel;
 
+#[cfg(not(target_os = "android"))]
 use crate::decoder::AudioDecoder;
+use crate::dsp::EqualizerConfiguration;
+#[cfg(not(target_os = "android"))]
 use crate::dsp::{
-    AudioResampler, AudioSpectrumMeter, EqualizerConfiguration, ParametricEqualizer,
-    PcmSilenceSkipper, instant_silence_seek_target, playback_crossfade_gains,
-    playback_normalization_gain, playback_output_gain,
+    AudioResampler, AudioSpectrumMeter, ParametricEqualizer, PcmSilenceSkipper,
+    instant_silence_seek_target, playback_crossfade_gains, playback_normalization_gain,
+    playback_output_gain,
 };
 use crate::error::{MediaError, Result};
+#[cfg(not(target_os = "android"))]
 use crate::stream_source::{HttpRangeMediaSource, SabrMediaSource};
 
 #[derive(Debug, Clone)]
@@ -50,6 +62,12 @@ pub struct TrackLoadSpec {
     pub perceptual_loudness_db: Option<f64>,
     pub duration_ms_hint: Option<i64>,
     pub start_position_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutputDeviceInfo {
+    pub name: String,
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +111,7 @@ impl Default for SharedDspState {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct RingOutputBuffer {
     samples: VecDeque<f32>,
     max_samples: usize,
@@ -100,6 +119,7 @@ struct RingOutputBuffer {
     eof_reached: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 impl RingOutputBuffer {
     fn new(max_samples: usize) -> Self {
         Self {
@@ -111,21 +131,63 @@ impl RingOutputBuffer {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct OutputDeviceHandle {
     sample_rate: u32,
     channels: usize,
     _stream: Stream,
 }
 
-fn open_default_wasapi_output(
+#[cfg(not(target_os = "android"))]
+fn cpal_device_name(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "Unknown Audio Device".into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn enumerate_output_devices() -> Vec<AudioOutputDeviceInfo> {
+    let host = cpal::default_host();
+    let default_name = host.default_output_device().map(|d| cpal_device_name(&d));
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dev in devices {
+        let name = cpal_device_name(&dev);
+        if out.iter().any(|d: &AudioOutputDeviceInfo| d.name == name) {
+            continue;
+        }
+        let is_default = default_name.as_deref() == Some(name.as_str());
+        out.push(AudioOutputDeviceInfo { name, is_default });
+    }
+    out
+}
+
+#[cfg(target_os = "android")]
+fn enumerate_output_devices() -> Vec<AudioOutputDeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_wasapi_output(
+    preferred_name: Option<&str>,
     ring: Arc<Mutex<RingOutputBuffer>>,
     device_lost: Arc<AtomicBool>,
     played_frames: Arc<AtomicI64>,
 ) -> Result<OutputDeviceHandle> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| MediaError::Device("No default audio output device available".into()))?;
+    let preferred = preferred_name.map(str::trim).filter(|s| !s.is_empty());
+    let device = if let Some(target_name) = preferred {
+        host.output_devices()
+            .ok()
+            .and_then(|mut devs| devs.find(|d| cpal_device_name(d) == target_name))
+            .or_else(|| host.default_output_device())
+    } else {
+        host.default_output_device()
+    }
+    .ok_or_else(|| MediaError::Device("No audio output device available".into()))?;
     let default_cfg = device
         .default_output_config()
         .map_err(|e| MediaError::Device(e.to_string()))?;
@@ -206,6 +268,7 @@ fn open_default_wasapi_output(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 fn elevate_audio_callback_thread() {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -216,6 +279,7 @@ fn elevate_audio_callback_thread() {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn elevate_audio_worker_thread() {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -226,6 +290,7 @@ fn elevate_audio_worker_thread() {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn fill_f32_output(
     out: &mut [f32],
     channels: usize,
@@ -250,6 +315,7 @@ fn fill_f32_output(
     played_frames.fetch_add((avail / channels.max(1)) as i64, Ordering::Relaxed);
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 enum PlayerCommand {
     Load {
         spec: TrackLoadSpec,
@@ -262,16 +328,22 @@ enum PlayerCommand {
     Play,
     Pause,
     Seek(i64),
+    SetOutputDevice(Option<String>),
     Stop,
     Shutdown,
 }
 
+/// Callback slot used to notify UI/event loops immediately when a track completes.
+pub type CompletionWakerSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
 /// Real-time dual-deck Rust audio engine supporting WASAPI hot-recovery, EQ, speed/pitch, normalization, silence skip & crossfade.
 pub struct MusicPlayer {
     tx: Mutex<std::sync::mpsc::Sender<PlayerCommand>>,
+    #[cfg(not(target_os = "android"))]
     worker: Mutex<Option<JoinHandle<()>>>,
     dsp: Arc<Mutex<SharedDspState>>,
     telemetry: Arc<Mutex<PlaybackTelemetry>>,
+    completion_waker: CompletionWakerSlot,
 }
 
 impl Default for MusicPlayer {
@@ -284,6 +356,7 @@ impl MusicPlayer {
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
         let dsp = Arc::new(Mutex::new(SharedDspState::default()));
+        let completion_waker: CompletionWakerSlot = Arc::new(Mutex::new(None));
         let telemetry = Arc::new(Mutex::new(PlaybackTelemetry {
             track_id: None,
             position_ms: 0,
@@ -296,19 +369,31 @@ impl MusicPlayer {
             error: None,
         }));
 
-        let dsp_bg = Arc::clone(&dsp);
-        let tel_bg = Arc::clone(&telemetry);
-        let worker = thread::Builder::new()
-            .name("metrolist-audio-engine".into())
-            .spawn(move || audio_worker_loop(rx, dsp_bg, tel_bg))
-            .expect("spawn audio worker");
+        #[cfg(not(target_os = "android"))]
+        let worker = {
+            let dsp_bg = Arc::clone(&dsp);
+            let tel_bg = Arc::clone(&telemetry);
+            let waker_bg = Arc::clone(&completion_waker);
+            thread::Builder::new()
+                .name("metrolist-audio-engine".into())
+                .spawn(move || audio_worker_loop(rx, dsp_bg, tel_bg, waker_bg))
+                .expect("spawn audio worker")
+        };
+        #[cfg(target_os = "android")]
+        drop(rx);
 
         Self {
             tx: Mutex::new(tx),
+            #[cfg(not(target_os = "android"))]
             worker: Mutex::new(Some(worker)),
             dsp,
             telemetry,
+            completion_waker,
         }
+    }
+
+    pub fn set_completion_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        *self.completion_waker.lock().expect("waker") = Some(Arc::new(waker));
     }
 
     pub fn load(&self, spec: TrackLoadSpec, autoplay: bool) {
@@ -325,6 +410,19 @@ impl MusicPlayer {
             .lock()
             .expect("tx")
             .send(PlayerCommand::CrossfadeTo { spec, duration_ms });
+    }
+
+    pub fn set_output_device(&self, name: Option<String>) {
+        let cleaned = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let _ = self
+            .tx
+            .lock()
+            .expect("tx")
+            .send(PlayerCommand::SetOutputDevice(cleaned));
+    }
+
+    pub fn list_output_devices() -> Vec<AudioOutputDeviceInfo> {
+        enumerate_output_devices()
     }
 
     pub fn play(&self) {
@@ -395,12 +493,14 @@ impl MusicPlayer {
 impl Drop for MusicPlayer {
     fn drop(&mut self) {
         let _ = self.tx.lock().expect("tx").send(PlayerCommand::Shutdown);
+        #[cfg(not(target_os = "android"))]
         if let Some(handle) = self.worker.lock().expect("worker").take() {
             let _ = handle.join();
         }
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_decoder_for_spec(spec: &TrackLoadSpec) -> Result<AudioDecoder> {
     match &spec.input {
         MediaInput::File(path) => AudioDecoder::from_path(path),
@@ -444,6 +544,7 @@ fn open_decoder_for_spec(spec: &TrackLoadSpec) -> Result<AudioDecoder> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct ActiveDeck {
     spec: TrackLoadSpec,
     decoder: AudioDecoder,
@@ -454,17 +555,21 @@ struct ActiveDeck {
     eof: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 fn audio_worker_loop(
     rx: std::sync::mpsc::Receiver<PlayerCommand>,
     dsp_shared: Arc<Mutex<SharedDspState>>,
     tel_shared: Arc<Mutex<PlaybackTelemetry>>,
+    completion_waker: CompletionWakerSlot,
 ) {
     elevate_audio_worker_thread();
     // 8 seconds of stereo 48 kHz PCM headroom prevents network/scheduling jitter from draining the output ring.
     let ring = Arc::new(Mutex::new(RingOutputBuffer::new(48_000 * 2 * 8)));
     let device_lost = Arc::new(AtomicBool::new(false));
     let played_frames = Arc::new(AtomicI64::new(0));
-    let mut output: Option<OutputDeviceHandle> = open_default_wasapi_output(
+    let mut preferred_device: Option<String> = None;
+    let mut output: Option<OutputDeviceHandle> = open_wasapi_output(
+        preferred_device.as_deref(),
         Arc::clone(&ring),
         Arc::clone(&device_lost),
         Arc::clone(&played_frames),
@@ -504,12 +609,55 @@ fn audio_worker_loop(
                     ring.lock().expect("ring").paused = false;
                     tel_shared.lock().expect("tel").is_playing = true;
                     if output.is_none() {
-                        output = open_default_wasapi_output(
+                        output = open_wasapi_output(
+                            preferred_device.as_deref(),
                             Arc::clone(&ring),
                             Arc::clone(&device_lost),
                             Arc::clone(&played_frames),
                         )
                         .ok();
+                    }
+                }
+                PlayerCommand::SetOutputDevice(name) => {
+                    if preferred_device != name {
+                        preferred_device = name;
+                        ring.lock().expect("ring").samples.clear();
+                        output = None;
+                        match open_wasapi_output(
+                            preferred_device.as_deref(),
+                            Arc::clone(&ring),
+                            Arc::clone(&device_lost),
+                            Arc::clone(&played_frames),
+                        ) {
+                            Ok(new_out) => {
+                                let out_rate = new_out.sample_rate;
+                                let out_ch = new_out.channels;
+                                eq = Some(ParametricEqualizer::new(out_rate, out_ch));
+                                if let Some(ref mut d) = primary
+                                    && let Ok(rs) = AudioResampler::new(
+                                        d.decoder.sample_rate,
+                                        out_rate,
+                                        d.decoder.channels,
+                                    )
+                                {
+                                    d.resampler = rs;
+                                }
+                                if let Some(ref mut inc) = incoming
+                                    && let Ok(rs) = AudioResampler::new(
+                                        inc.decoder.sample_rate,
+                                        out_rate,
+                                        inc.decoder.channels,
+                                    )
+                                {
+                                    inc.resampler = rs;
+                                }
+                                output = Some(new_out);
+                                tel_shared.lock().expect("tel").error = None;
+                            }
+                            Err(e) => {
+                                tel_shared.lock().expect("tel").error = Some(e.to_string());
+                            }
+                        }
                     }
                 }
                 PlayerCommand::Pause => {
@@ -610,7 +758,8 @@ fn audio_worker_loop(
         }
 
         if device_lost.swap(false, Ordering::AcqRel) {
-            output = open_default_wasapi_output(
+            output = open_wasapi_output(
+                preferred_device.as_deref(),
                 Arc::clone(&ring),
                 Arc::clone(&device_lost),
                 Arc::clone(&played_frames),
@@ -784,10 +933,15 @@ fn audio_worker_loop(
                     deck.eof = true;
                     let remaining_empty = ring.lock().expect("ring").samples.is_empty();
                     if remaining_empty {
-                        let mut t = tel_shared.lock().expect("tel");
-                        t.is_completed = true;
-                        t.is_playing = false;
+                        {
+                            let mut t = tel_shared.lock().expect("tel");
+                            t.is_completed = true;
+                            t.is_playing = false;
+                        }
                         primary = None;
+                        if let Some(ref waker) = *completion_waker.lock().expect("waker") {
+                            waker();
+                        }
                     } else {
                         thread::sleep(Duration::from_millis(20));
                     }
@@ -803,6 +957,7 @@ fn audio_worker_loop(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn decode_deck_chunk(
     deck: &mut ActiveDeck,
     skip_silence: bool,
@@ -834,6 +989,7 @@ fn decode_deck_chunk(
     deck.resampler.process(&processed_in).map(Some)
 }
 
+#[cfg(not(target_os = "android"))]
 fn adapt_channels(input: &[f32], in_ch: usize, out_ch: usize) -> Vec<f32> {
     if in_ch == out_ch {
         return input.to_vec();
@@ -866,6 +1022,7 @@ fn adapt_channels(input: &[f32], in_ch: usize, out_ch: usize) -> Vec<f32> {
 }
 
 /// Captures 16 kHz mono i16 PCM from the default WASAPI input device (mic) or loopback for Song Recognition.
+#[cfg(not(target_os = "android"))]
 pub fn capture_pcm16_16khz(duration: Duration) -> Result<Vec<i16>> {
     let host = cpal::default_host();
     let device = host
@@ -925,6 +1082,13 @@ pub fn capture_pcm16_16khz(duration: Duration) -> Result<Vec<i16>> {
 
     let raw_mono = captured.lock().expect("cap").clone();
     Ok(crate::shazam::resample_pcm16_to_16khz(&raw_mono, 1, rate))
+}
+
+#[cfg(target_os = "android")]
+pub fn capture_pcm16_16khz(_duration: Duration) -> Result<Vec<i16>> {
+    Err(MediaError::Device(
+        "Use Android AudioRecord mic capture for Song Recognition".into(),
+    ))
 }
 
 /// Checks if a file or directory path exists on Windows media libraries.

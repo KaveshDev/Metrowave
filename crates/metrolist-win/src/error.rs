@@ -2,8 +2,12 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum WinError {
+    #[cfg(windows)]
     #[error("Windows API error: {0}")]
     Windows(#[from] windows::core::Error),
+
+    #[error("Platform error: {0}")]
+    Platform(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

@@ -4,100 +4,229 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
-use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegSetValueExW,
-};
-use windows::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
-};
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-use windows::core::{HSTRING, PCWSTR};
 
 pub const DEFAULT_AUMID: &str = "com.metrolist.desktop";
 
-pub fn set_process_aumid(aumid: &str) -> Result<()> {
-    let w = HSTRING::from(aumid);
-    unsafe {
-        SetCurrentProcessExplicitAppUserModelID(&w)?;
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+        RegSetValueExW,
+    };
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use windows::core::{HSTRING, PCWSTR};
+
+    pub fn set_process_aumid(aumid: &str) -> Result<()> {
+        let w = HSTRING::from(aumid);
+        unsafe {
+            SetCurrentProcessExplicitAppUserModelID(&w)?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn reg_set_hkcu_string(subkey: &str, name: &str, value: &str) -> Result<()> {
+        unsafe {
+            let mut hkey = Default::default();
+            let sub_w = HSTRING::from(subkey);
+            let err = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &sub_w,
+                Some(0),
+                None,
+                REG_OPTION_NON_VOLATILE,
+                windows::Win32::System::Registry::KEY_WRITE,
+                None,
+                &mut hkey,
+                None,
+            );
+            err.ok()?;
+            let name_w = HSTRING::from(name);
+            let val_utf16: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = std::slice::from_raw_parts(
+                val_utf16.as_ptr().cast::<u8>(),
+                val_utf16.len() * std::mem::size_of::<u16>(),
+            );
+            let set_res = RegSetValueExW(
+                hkey,
+                if name.is_empty() {
+                    PCWSTR::null()
+                } else {
+                    PCWSTR::from_raw(name_w.as_ptr())
+                },
+                Some(0),
+                REG_SZ,
+                Some(bytes),
+            );
+            let _ = RegCloseKey(hkey);
+            set_res.ok()?;
+        }
+        Ok(())
+    }
+
+    pub fn register_windows_identity(
+        aumid: &str,
+        display_name: &str,
+        icon_path: Option<&Path>,
+    ) -> Result<()> {
+        let key = format!(r"Software\Classes\AppUserModelId\{aumid}");
+        reg_set_hkcu_string(&key, "DisplayName", display_name)?;
+        if let Some(icon) = icon_path {
+            reg_set_hkcu_string(&key, "IconUri", &icon.to_string_lossy())?;
+        }
+        Ok(())
+    }
+
+    pub fn register_uri_scheme(scheme: &str, display_name: &str, exe_path: &Path) -> Result<()> {
+        if !exe_path.is_absolute() || !exe_path.is_file() {
+            return Ok(());
+        }
+        let exe_str = exe_path.to_string_lossy();
+        let key = format!(r"Software\Classes\{scheme}");
+        reg_set_hkcu_string(&key, "", display_name)?;
+        reg_set_hkcu_string(&key, "URL Protocol", "")?;
+        reg_set_hkcu_string(
+            &format!(r"{key}\DefaultIcon"),
+            "",
+            &format!(r#""{exe_str}",0"#),
+        )?;
+        reg_set_hkcu_string(
+            &format!(r"{key}\shell\open\command"),
+            "",
+            &format!(r#""{exe_str}" "%1""#),
+        )?;
+        Ok(())
+    }
 }
 
-fn reg_set_hkcu_string(subkey: &str, name: &str, value: &str) -> Result<()> {
-    unsafe {
-        let mut hkey = Default::default();
-        let sub_w = HSTRING::from(subkey);
-        let err = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            &sub_w,
-            Some(0),
-            None,
-            REG_OPTION_NON_VOLATILE,
-            windows::Win32::System::Registry::KEY_WRITE,
-            None,
-            &mut hkey,
-            None,
-        );
-        err.ok()?;
-        let name_w = HSTRING::from(name);
-        let val_utf16: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = std::slice::from_raw_parts(
-            val_utf16.as_ptr().cast::<u8>(),
-            val_utf16.len() * std::mem::size_of::<u16>(),
-        );
-        let set_res = RegSetValueExW(
-            hkey,
-            if name.is_empty() {
-                PCWSTR::null()
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use std::sync::Mutex;
+
+    static REGISTERED_SCHEMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub fn set_process_aumid(_aumid: &str) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn register_windows_identity(
+        aumid: &str,
+        display_name: &str,
+        icon_path: Option<&Path>,
+    ) -> Result<()> {
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local/share")
+            });
+        let apps_dir = data_home.join("applications");
+        fs::create_dir_all(&apps_dir)?;
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("metrowave"));
+        let icon_value = icon_path
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| aumid.to_string());
+        let schemes = REGISTERED_SCHEMES
+            .lock()
+            .ok()
+            .map(|s| {
+                s.iter()
+                    .map(|sc| format!("x-scheme-handler/{sc};"))
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let desktop_content = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name={display_name}\n\
+             Exec=\"{}\" %u\n\
+             Icon={icon_value}\n\
+             Terminal=false\n\
+             Categories=AudioVideo;Audio;Music;Player;\n\
+             StartupWMClass={aumid}\n\
+             {}\n",
+            exe.display(),
+            if schemes.is_empty() {
+                String::new()
             } else {
-                PCWSTR::from_raw(name_w.as_ptr())
-            },
-            Some(0),
-            REG_SZ,
-            Some(bytes),
+                format!("MimeType={schemes}")
+            }
         );
-        let _ = RegCloseKey(hkey);
-        set_res.ok()?;
+        let desktop_file = apps_dir.join(format!("{aumid}.desktop"));
+        let _ = fs::write(desktop_file, desktop_content);
+        Ok(())
     }
-    Ok(())
+
+    pub fn register_uri_scheme(scheme: &str, display_name: &str, exe_path: &Path) -> Result<()> {
+        if !exe_path.is_absolute() {
+            return Ok(());
+        }
+        if let Ok(mut list) = REGISTERED_SCHEMES.lock()
+            && !list.iter().any(|s| s == scheme)
+        {
+            list.push(scheme.to_string());
+        }
+        let _ = register_windows_identity("com.kavesh.metrowave", display_name, None);
+        let scheme_mime = format!("x-scheme-handler/{scheme}");
+        let desktop_name = "com.kavesh.metrowave.desktop";
+        let _ = std::process::Command::new("xdg-mime")
+            .args(["default", desktop_name, &scheme_mime])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        Ok(())
+    }
 }
 
-pub fn register_windows_identity(
-    aumid: &str,
-    display_name: &str,
-    icon_path: Option<&Path>,
-) -> Result<()> {
-    let key = format!(r"Software\Classes\AppUserModelId\{aumid}");
-    reg_set_hkcu_string(&key, "DisplayName", display_name)?;
-    if let Some(icon) = icon_path {
-        reg_set_hkcu_string(&key, "IconUri", &icon.to_string_lossy())?;
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+
+    pub fn set_process_aumid(_aumid: &str) -> Result<()> {
+        Ok(())
     }
-    Ok(())
+
+    pub fn register_windows_identity(
+        _aumid: &str,
+        _display_name: &str,
+        _icon_path: Option<&Path>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn register_uri_scheme(_scheme: &str, _display_name: &str, _exe_path: &Path) -> Result<()> {
+        // URI schemes (`metrolist://`, `metrolist-auth://`) are declared via `Info.plist` CFBundleURLTypes.
+        Ok(())
+    }
 }
 
-pub fn register_uri_scheme(scheme: &str, display_name: &str, exe_path: &Path) -> Result<()> {
-    if !exe_path.is_absolute() || !exe_path.is_file() {
-        return Ok(());
+#[cfg(target_os = "android")]
+mod imp {
+    use super::*;
+
+    pub fn set_process_aumid(_aumid: &str) -> Result<()> {
+        Ok(())
     }
-    let exe_str = exe_path.to_string_lossy();
-    let key = format!(r"Software\Classes\{scheme}");
-    reg_set_hkcu_string(&key, "", display_name)?;
-    reg_set_hkcu_string(&key, "URL Protocol", "")?;
-    reg_set_hkcu_string(
-        &format!(r"{key}\DefaultIcon"),
-        "",
-        &format!(r#""{exe_str}",0"#),
-    )?;
-    reg_set_hkcu_string(
-        &format!(r"{key}\shell\open\command"),
-        "",
-        &format!(r#""{exe_str}" "%1""#),
-    )?;
-    Ok(())
+
+    pub fn register_windows_identity(
+        _aumid: &str,
+        _display_name: &str,
+        _icon_path: Option<&Path>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn register_uri_scheme(_scheme: &str, _display_name: &str, _exe_path: &Path) -> Result<()> {
+        Ok(())
+    }
 }
+
+pub use imp::{register_uri_scheme, register_windows_identity, set_process_aumid};
 
 /// Exclusive single-instance file lock + restore signal directory matching `DesktopSingleInstance`.
 pub struct SingleInstanceGuard {
@@ -210,9 +339,16 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-/// Opts the process out of Windows 10/11 EcoQoS background throttling so audio playback stays glitch-free when minimized.
+/// Opts the process out of background throttling so audio playback stays glitch-free when minimized.
 pub fn disable_background_throttling() {
+    #[cfg(windows)]
     unsafe {
+        use windows::Win32::System::Threading::{
+            ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess,
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetPriorityClass,
+            SetProcessInformation,
+        };
         let proc = GetCurrentProcess();
         let _ = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS);
         let state = PROCESS_POWER_THROTTLING_STATE {

@@ -208,7 +208,14 @@ impl MusicQueue {
 
     pub fn append_recommendations(&mut self, songs: Vec<SongItem>, continuation: Option<String>) {
         self.continuation = continuation;
-        self.append_inner(songs, Some("Radio".into()), true);
+        let existing_ids: std::collections::HashSet<String> =
+            self.displayed.iter().map(|e| e.song.id.clone()).collect();
+        let mut seen = existing_ids;
+        let filtered: Vec<SongItem> = songs
+            .into_iter()
+            .filter(|s| !s.is_unavailable && seen.insert(s.id.clone()))
+            .collect();
+        self.append_inner(filtered, Some("Up Next (Radio)".into()), true);
     }
 
     fn append_inner(
@@ -484,5 +491,54 @@ impl SleepTimer {
             1.0
         };
         (false, gain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: &str) -> SongItem {
+        SongItem {
+            id: id.into(),
+            title: format!("Track {id}"),
+            custom_title: None,
+            custom_artist: None,
+            thumbnail: None,
+            artists: Vec::new(),
+            album: None,
+            duration: Some(180),
+            is_explicit: false,
+            playlist_set_video_id: None,
+            endpoint_params: None,
+            library_add_token: None,
+            library_remove_token: None,
+            music_video_type: None,
+            explicitness: None,
+            is_unavailable: false,
+            is_uploaded: false,
+            is_local: false,
+            year: None,
+            upload_entity_id: None,
+            play_count_text: None,
+            is_new: false,
+            podcast_id: None,
+        }
+    }
+
+    #[test]
+    fn append_recommendations_dedups_current_and_existing_and_advances() {
+        let mut q = MusicQueue::new();
+        q.play_list(vec![song("s1"), song("s2")], 0, Some("Search".into()), None);
+        q.append_recommendations(
+            vec![song("s1"), song("s2"), song("s3"), song("s3"), song("s4")],
+            Some("cont-1".into()),
+        );
+
+        let ids: Vec<String> = q.items().iter().map(|e| e.song.id.clone()).collect();
+        assert_eq!(ids, vec!["s1", "s2", "s3", "s4"]);
+        assert_eq!(q.continuation.as_deref(), Some("cont-1"));
+        assert_eq!(q.step_next().map(|e| e.song.id.clone()), Some("s2".into()));
+        assert_eq!(q.step_next().map(|e| e.song.id.clone()), Some("s3".into()));
     }
 }

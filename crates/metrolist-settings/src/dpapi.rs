@@ -19,6 +19,8 @@ pub enum SecretStoreError {
     Properties(#[from] PropertiesError),
     #[error("Windows DPAPI error (win32 code {0})")]
     Dpapi(u32),
+    #[error("Platform secret store error: {0}")]
+    Platform(String),
 }
 
 #[cfg(windows)]
@@ -124,14 +126,141 @@ pub fn unprotect_bytes(cipher: &[u8]) -> Result<Vec<u8>, SecretStoreError> {
     Ok(plain)
 }
 
+#[cfg(windows)]
+pub fn set_android_vault_dir(_dir: std::path::PathBuf) {}
+
+#[cfg(not(windows))]
+static ANDROID_VAULT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(not(windows))]
+pub fn set_android_vault_dir(dir: std::path::PathBuf) {
+    let _ = ANDROID_VAULT_DIR.set(dir);
+}
+
+#[cfg(not(windows))]
+fn linux_vault_key() -> Result<[u8; 32], SecretStoreError> {
+    use std::sync::OnceLock;
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    if let Some(k) = KEY.get() {
+        return Ok(*k);
+    }
+
+    #[cfg(target_os = "android")]
+    let key_path = ANDROID_VAULT_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+        })
+        .join(".vault-key");
+    #[cfg(target_os = "macos")]
+    let key_path = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("Library/Application Support/com.kavesh.metrowave/.vault-key");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "android")))]
+    let key_path = {
+        let state_base = std::env::var_os("XDG_STATE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+                    .join(".local/state")
+            });
+        state_base.join("metrowave").join(".vault-key")
+    };
+
+    let key = if let Ok(existing) = fs::read(&key_path)
+        && existing.len() == 32
+    {
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&existing);
+        arr
+    } else {
+        let mut arr = [0u8; 32];
+        getrandom::fill(&mut arr)
+            .map_err(|e| SecretStoreError::Platform(format!("Vault key RNG failed: {e}")))?;
+        if let Some(parent) = key_path.parent() {
+            let _ = fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+        if fs::write(&key_path, arr).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            }
+        }
+        arr
+    };
+
+    let _ = KEY.set(key);
+    Ok(key)
+}
+
 #[cfg(not(windows))]
 pub fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, SecretStoreError> {
-    Ok(plain.to_vec())
+    use aes_gcm::aead::{AeadInOut, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+
+    const MAGIC: &[u8; 4] = b"MWL1";
+    const IV_LEN: usize = 12;
+
+    let key = linux_vault_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| SecretStoreError::Platform(format!("AES-256-GCM key error: {e}")))?;
+    let mut iv = [0u8; IV_LEN];
+    getrandom::fill(&mut iv)
+        .map_err(|e| SecretStoreError::Platform(format!("AES-GCM IV RNG error: {e}")))?;
+    let nonce = Nonce::try_from(iv.as_slice())
+        .map_err(|e| SecretStoreError::Platform(format!("AES-GCM nonce error: {e}")))?;
+
+    let mut buf = Vec::with_capacity(plain.len() + 16);
+    buf.extend_from_slice(plain);
+    cipher
+        .encrypt_in_place(&nonce, WINDOWS_SECRET_ENTROPY, &mut buf)
+        .map_err(|e| SecretStoreError::Platform(format!("AES-GCM encrypt error: {e}")))?;
+
+    let mut out = Vec::with_capacity(MAGIC.len() + IV_LEN + buf.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&buf);
+    Ok(out)
 }
 
 #[cfg(not(windows))]
 pub fn unprotect_bytes(cipher: &[u8]) -> Result<Vec<u8>, SecretStoreError> {
-    Ok(cipher.to_vec())
+    use aes_gcm::aead::{AeadInOut, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+
+    const MAGIC: &[u8; 4] = b"MWL1";
+    const IV_LEN: usize = 12;
+
+    if cipher.len() < MAGIC.len() + IV_LEN + 16 || &cipher[..4] != MAGIC {
+        return Err(SecretStoreError::Platform(
+            "Invalid or corrupted secret vault ciphertext".into(),
+        ));
+    }
+
+    let key = linux_vault_key()?;
+    let aes = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| SecretStoreError::Platform(format!("AES-256-GCM key error: {e}")))?;
+    let (iv, ct) = cipher[4..].split_at(IV_LEN);
+    let nonce = Nonce::try_from(iv)
+        .map_err(|e| SecretStoreError::Platform(format!("AES-GCM nonce error: {e}")))?;
+
+    let mut buf = ct.to_vec();
+    aes.decrypt_in_place(&nonce, WINDOWS_SECRET_ENTROPY, &mut buf)
+        .map_err(|_| SecretStoreError::Platform("Secret vault decryption failed".into()))?;
+    Ok(buf)
 }
 
 /// Encrypted secrets store compatible with `WindowsEncryptedSecretStore` in `PlatformSettings.desktop.kt`.

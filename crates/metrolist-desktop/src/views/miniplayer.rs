@@ -7,7 +7,9 @@ use crate::state::{DesktopAppState, Message};
 use crate::theme::{
     MetroColors, expressive_play_btn, ghost_btn, surface_container_style, tonal_btn,
 };
-use crate::widgets::{SeekSliderWidget, cover_art_widget, loading_spinner, seek_slider};
+use crate::widgets::{
+    SeekSliderWidget, cover_art_widget, loading_spinner, seek_slider, spectrum_visualizer_widget,
+};
 
 pub fn view_miniplayer_window<'a>(state: &'a DesktopAppState) -> Element<'a, Message> {
     let c = MetroColors::from(&state.active_scheme);
@@ -205,6 +207,24 @@ pub fn view_miniplayer_window<'a>(state: &'a DesktopAppState) -> Element<'a, Mes
                 on_seek: Message::SeekFraction,
             }))
             .padding([0, 12]),
+            if state
+                .ctrl
+                .settings
+                .get_bool(metrolist_settings::keys::SHOW_SPECTRUM_VISUALIZER, true)
+            {
+                Element::from(
+                    container(spectrum_visualizer_widget(
+                        state.telemetry.spectrum_levels,
+                        Length::Fill,
+                        22.0,
+                        c.primary,
+                        c.tertiary,
+                    ))
+                    .padding([0, 14]),
+                )
+            } else {
+                Space::new().into()
+            },
             row![
                 button(render_icon(
                     Icon::Shuffle,

@@ -4,7 +4,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use metrolist_innertube::models::YTItem;
-use metrolist_settings::keys::SHOW_PLAYER_CAST_BUTTON;
+use metrolist_settings::keys::{REDUCE_MOTION, SHOW_PLAYER_CAST_BUTTON, SHOW_SPECTRUM_VISUALIZER};
 use metrolist_settings::{RepeatMode, SliderStyle};
 
 use crate::assets;
@@ -14,14 +14,15 @@ use crate::state::{
     browse_destination,
 };
 use crate::theme::{
-    MetroColors, danger_btn, expressive_play_btn, ghost_btn, nav_item_btn, search_input_style,
-    surface_container_style, thin_scrollable_style, tonal_btn,
+    MetroColors, danger_btn, expressive_play_btn, ghost_btn, mix_color, nav_item_btn,
+    search_input_style, surface_container_style, thin_scrollable_style, tonal_btn,
 };
 use crate::views::{
     history_stats, home_explore, integrations_modals, library, player_fullscreen, settings,
 };
 use crate::widgets::{
     SeekSliderWidget, cover_art_widget, format_duration_ms, loading_spinner, seek_slider,
+    smooth_cubic_out, spectrum_visualizer_widget,
 };
 
 pub fn view_main_window<'a>(state: &'a DesktopAppState) -> Element<'a, Message> {
@@ -150,6 +151,54 @@ fn wrap_with_modals_and_toast<'a>(
             .padding(24);
 
         layers.push(stack![scrim, centered].into());
+    }
+
+    if state.drop_overlay_active {
+        let drop_scrim = container(
+            container(
+                column![
+                    render_icon(Icon::Folder, 32.0, c.primary),
+                    text("Drop Local Audio or YouTube Music Links")
+                        .size(16)
+                        .color(c.on_surface),
+                    text("MP3, FLAC, OGG, M4A, WAV, or music.youtube.com URL / .url file")
+                        .size(12)
+                        .color(c.on_surface_variant),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center)
+                .padding([24, 32]),
+            )
+            .style({
+                let mc = c.clone();
+                move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.94,
+                        ..mc.surface_container_high
+                    })),
+                    border: Border {
+                        color: mc.primary,
+                        width: 2.0,
+                        radius: 18.0.into(),
+                    },
+                    ..Default::default()
+                }
+            }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.45,
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            })),
+            ..Default::default()
+        });
+        layers.push(drop_scrim.into());
     }
 
     if let Some((msg, _)) = &state.toast_message {
@@ -589,7 +638,42 @@ fn view_active_page<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
         }
     };
 
-    container(page)
+    let reduce_motion = state.ctrl.settings.get_bool(REDUCE_MOTION, false);
+    let anim_t = if reduce_motion {
+        1.0
+    } else {
+        smooth_cubic_out(state.page_fade_anim)
+    };
+    let body: Element<'a, Message> = if anim_t < 0.999 {
+        let slide_px = (1.0 - anim_t) * 14.0;
+        let veil_alpha = (1.0 - anim_t) * 0.72;
+        let veil_bg = Color {
+            a: veil_alpha,
+            ..c.surface
+        };
+        let shifted = container(
+            column![
+                Space::new().height(Length::Fixed(slide_px)),
+                container(page).width(Length::Fill).height(Length::Fill),
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true);
+        let veil = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(veil_bg)),
+                ..Default::default()
+            });
+        stack![shifted, veil].into()
+    } else {
+        page
+    };
+
+    container(body)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding([12, 18])
@@ -660,7 +744,7 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
     let left_track = row![
         mouse_area(
             row![
-                cover_art_widget(thumb_handle, 50.0, 10.0, title, c),
+                cover_art_widget(thumb_handle, 48.0, 10.0, title, c),
                 Space::new().width(Length::Fixed(12.0)),
                 container(meta_col).width(Length::Fill).clip(true),
             ]
@@ -811,6 +895,19 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
 
     right_tools = right_tools.push(Space::new().width(Length::Fill));
 
+    if state.ctrl.settings.get_bool(SHOW_SPECTRUM_VISUALIZER, true) && state.telemetry.is_playing {
+        right_tools = right_tools.push(
+            container(spectrum_visualizer_widget(
+                state.telemetry.spectrum_levels,
+                Length::Fixed(48.0),
+                20.0,
+                c.primary,
+                mix_color(c.primary, c.on_surface, 0.45),
+            ))
+            .padding([0, 6]),
+        );
+    }
+
     if state
         .ctrl
         .settings
@@ -853,17 +950,39 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
         )),
     );
 
-    right_tools = right_tools.push(
-        button(render_icon(
-            Icon::Queue,
-            18.0,
-            if state.right_panel == RightPanelMode::Queue {
-                c.primary
-            } else {
-                c.on_surface_variant
-            },
-        ))
-        .padding(7)
+    let upcoming_count = state
+        .current_queue_idx
+        .map(|i| state.queue_entries.len().saturating_sub(i + 1))
+        .unwrap_or_else(|| state.queue_entries.len());
+
+    right_tools = right_tools.push(tooltip(
+        button(
+            row![
+                render_icon(
+                    Icon::Queue,
+                    18.0,
+                    if state.right_panel == RightPanelMode::Queue {
+                        c.primary
+                    } else {
+                        c.on_surface_variant
+                    },
+                ),
+                if upcoming_count > 0 {
+                    Element::from(text(format!("{upcoming_count}")).size(11).color(
+                        if state.right_panel == RightPanelMode::Queue {
+                            c.primary
+                        } else {
+                            c.on_surface_variant
+                        },
+                    ))
+                } else {
+                    Space::new().width(Length::Fixed(0.0)).into()
+                },
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 8])
         .style(ghost_btn(c.clone(), 16.0))
         .on_press(Message::SetRightPanel(
             if state.right_panel == RightPanelMode::Queue {
@@ -872,7 +991,19 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
                 RightPanelMode::Queue
             },
         )),
-    );
+        container(
+            text(if upcoming_count > 0 {
+                format!("Up Next ({upcoming_count} queued)")
+            } else {
+                "Queue".into()
+            })
+            .size(11)
+            .color(c.on_surface),
+        )
+        .padding([4, 8])
+        .style(surface_container_style(c.surface_container_highest, 8.0)),
+        tooltip::Position::Top,
+    ));
 
     right_tools = right_tools.push(
         button(render_icon(
@@ -927,6 +1058,25 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
             .width(Length::Fixed(86.0)),
     );
 
+    right_tools = right_tools.push(tooltip(
+        button(
+            text("LRC")
+                .size(11)
+                .color(if state.lyrics_window.is_some() {
+                    c.primary
+                } else {
+                    c.on_surface_variant
+                }),
+        )
+        .padding([6, 8])
+        .style(ghost_btn(c.clone(), 12.0))
+        .on_press(Message::ToggleLyricsOverlay),
+        container(text("Floating Desktop Lyrics").size(11).color(c.on_surface))
+            .padding([4, 8])
+            .style(surface_container_style(c.surface_container_highest, 8.0)),
+        tooltip::Position::Top,
+    ));
+
     right_tools = right_tools.push(
         button(render_icon(
             Icon::Miniplayer,
@@ -962,11 +1112,11 @@ fn view_bottom_player_bar<'a>(state: &'a DesktopAppState, c: &MetroColors) -> El
                 .align_y(Alignment::Center)
                 .spacing(12),
         ]
-        .spacing(4)
+        .spacing(6)
         .padding([6, 16]),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(100.0))
+    .height(Length::Fixed(104.0))
     .style(move |_| container::Style {
         background: Some(Background::Color(bar_bg)),
         border: border_top,

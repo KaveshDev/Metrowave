@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/MetrolistGroup/Metrolist/releases/latest";
+    "https://api.github.com/repos/KaveshDev/Metrowave/releases/latest";
 
 const MAX_STACK_TRACE_CHARS: usize = 256 * 1024;
 const MAX_CRASH_REPORTS: usize = 50;
@@ -589,14 +589,43 @@ impl PartialOrd for ReleaseVersion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub browser_download_url: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LatestRelease {
     pub tag_name: String,
     pub html_url: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
 }
 
 impl LatestRelease {
     pub fn version(&self) -> &str {
         self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)
+    }
+
+    /// Selects the best Windows installer or portable `.exe` asset from the release.
+    pub fn preferred_windows_asset(&self) -> Option<&ReleaseAsset> {
+        self.assets
+            .iter()
+            .find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                lower.ends_with(".exe") && lower.contains("setup")
+            })
+            .or_else(|| {
+                self.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            })
     }
 }
 
@@ -632,7 +661,7 @@ impl UpdateChecker {
             .http
             .get(LATEST_RELEASE_URL)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Metrolist-Desktop-Rust")
+            .header("User-Agent", "Metrowave-Desktop-Rust")
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -643,5 +672,62 @@ impl UpdateChecker {
         }
         let body = resp.text().await?;
         newer_latest_release(&body, current_version)
+    }
+
+    /// Downloads a Windows installer/executable asset to `dest` and verifies its PE `MZ` header.
+    pub async fn download_windows_asset(&self, url: &str, dest: &Path) -> Result<u64> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let resp = self
+            .http
+            .get(url)
+            .header("User-Agent", "Metrowave-Desktop-Rust")
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(IntegrationsError::Protocol(format!(
+                "Update asset download HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp.bytes().await?;
+        if bytes.len() < 1024 || &bytes[0..2] != b"MZ" {
+            return Err(IntegrationsError::Protocol(
+                "Downloaded file is not a valid Windows executable".into(),
+            ));
+        }
+        let tmp = dest.with_extension("download.tmp");
+        {
+            let mut file = File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.flush()?;
+        }
+        fs::rename(&tmp, dest)?;
+        Ok(bytes.len() as u64)
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn picks_windows_setup_asset_over_portable() {
+        let json = r#"{
+            "tag_name": "v0.3.0",
+            "html_url": "https://github.com/KaveshDev/Metrowave/releases/tag/v0.3.0",
+            "name": "Metrowave 0.3.0",
+            "body": "Bugfixes and polish",
+            "assets": [
+                {"name": "Metrowave-v0.3.0.exe", "browser_download_url": "https://example.com/app.exe", "size": 30000000},
+                {"name": "Metrowave-Setup-0.3.0.exe", "browser_download_url": "https://example.com/setup.exe", "size": 12000000}
+            ]
+        }"#;
+        let rel = newer_latest_release(json, "0.2.0")
+            .expect("json")
+            .expect("newer");
+        let chosen = rel.preferred_windows_asset().expect("asset");
+        assert_eq!(chosen.name, "Metrowave-Setup-0.3.0.exe");
     }
 }

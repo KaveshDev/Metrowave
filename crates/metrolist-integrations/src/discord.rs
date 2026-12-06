@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -635,7 +636,7 @@ impl DiscordGatewayClient {
                                                         "token": token,
                                                         "intents": 0,
                                                         "properties": {
-                                                            "os": "windows",
+                                                            "os": std::env::consts::OS,
                                                             "browser": "Metrolist",
                                                             "device": "Metrolist Desktop",
                                                         },
@@ -726,29 +727,73 @@ impl DiscordGatewayClient {
     }
 }
 
-/// Optional Windows local IPC pipe client (`\\.\pipe\discord-ipc-0..9`) for Discord Desktop.
+#[cfg(windows)]
+type DiscordIpcStream = std::fs::File;
+
+#[cfg(unix)]
+type DiscordIpcStream = std::os::unix::net::UnixStream;
+
+/// Optional local IPC pipe/socket client for Discord Desktop (`\\.\pipe\discord-ipc-0..9` on Windows,
+/// `$XDG_RUNTIME_DIR/discord-ipc-0..9` and Flatpak/Snap paths on Unix).
 pub struct DiscordIpcClient {
-    pipe: std::fs::File,
+    pipe: DiscordIpcStream,
 }
 
 impl DiscordIpcClient {
-    pub fn connect_any(client_id: &str) -> Result<Self> {
+    #[cfg(windows)]
+    fn open_ipc_stream() -> Result<DiscordIpcStream> {
         let mut last_err = None;
         for idx in 0..10 {
             let path = format!(r"\\.\pipe\discord-ipc-{idx}");
             match OpenOptions::new().read(true).write(true).open(&path) {
-                Ok(mut file) => {
-                    let handshake = json!({ "v": 1, "client_id": client_id }).to_string();
-                    Self::write_frame(&mut file, 0, handshake.as_bytes())?;
-                    let (_op, _resp) = Self::read_frame(&mut file)?;
-                    return Ok(Self { pipe: file });
-                }
+                Ok(file) => return Ok(file),
                 Err(e) => last_err = Some(e),
             }
         }
         Err(IntegrationsError::Io(last_err.unwrap_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "Discord IPC pipe not found")
         })))
+    }
+
+    #[cfg(unix)]
+    fn open_ipc_stream() -> Result<DiscordIpcStream> {
+        use std::os::unix::net::UnixStream;
+        use std::path::PathBuf;
+
+        let mut base_dirs: Vec<PathBuf> = Vec::new();
+        for var in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+            if let Ok(val) = std::env::var(var)
+                && !val.trim().is_empty()
+            {
+                let p = PathBuf::from(val);
+                base_dirs.push(p.clone());
+                base_dirs.push(p.join("app/com.discordapp.Discord"));
+                base_dirs.push(p.join("snap.discord"));
+            }
+        }
+        base_dirs.push(PathBuf::from("/tmp"));
+
+        let mut last_err = None;
+        for dir in base_dirs {
+            for idx in 0..10 {
+                let path = dir.join(format!("discord-ipc-{idx}"));
+                match UnixStream::connect(&path) {
+                    Ok(stream) => return Ok(stream),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
+        Err(IntegrationsError::Io(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "Discord IPC socket not found")
+        })))
+    }
+
+    pub fn connect_any(client_id: &str) -> Result<Self> {
+        let mut file = Self::open_ipc_stream()?;
+        let handshake = json!({ "v": 1, "client_id": client_id }).to_string();
+        Self::write_frame(&mut file, 0, handshake.as_bytes())?;
+        let (_op, _resp) = Self::read_frame(&mut file)?;
+        Ok(Self { pipe: file })
     }
 
     pub fn set_activity(
@@ -803,7 +848,7 @@ impl DiscordIpcClient {
         Ok(serde_json::from_slice(&payload)?)
     }
 
-    fn write_frame(file: &mut std::fs::File, opcode: u32, payload: &[u8]) -> Result<()> {
+    fn write_frame<W: Write>(file: &mut W, opcode: u32, payload: &[u8]) -> Result<()> {
         file.write_all(&opcode.to_le_bytes())?;
         file.write_all(&(payload.len() as u32).to_le_bytes())?;
         file.write_all(payload)?;
@@ -811,7 +856,7 @@ impl DiscordIpcClient {
         Ok(())
     }
 
-    fn read_frame(file: &mut std::fs::File) -> Result<(u32, Vec<u8>)> {
+    fn read_frame<R: Read>(file: &mut R) -> Result<(u32, Vec<u8>)> {
         let mut hdr = [0u8; 8];
         file.read_exact(&mut hdr)?;
         let opcode = u32::from_le_bytes(hdr[0..4].try_into().expect("slice"));

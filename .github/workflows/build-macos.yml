@@ -1,0 +1,67 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "assets/**"
+      - "installer/macos/**"
+      - ".github/workflows/build-macos.yml"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchains (arm64 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy,rustfmt
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: Build Apple Silicon (arm64) release binary
+        run: cargo build --release --target aarch64-apple-darwin --bin metrowave
+
+      - name: Build Intel (x86_64) release binary
+        run: cargo build --release --target x86_64-apple-darwin --bin metrowave
+
+      - name: Create Universal macOS binary
+        run: |
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/metrowave \
+            target/x86_64-apple-darwin/release/metrowave \
+            -output target/universal-apple-darwin/release/metrowave
+          file target/universal-apple-darwin/release/metrowave
+
+      - name: Bundle Metrowave.app and DMG
+        run: |
+          chmod +x installer/macos/build-dmg.sh
+          ./installer/macos/build-dmg.sh target/universal-apple-darwin/release/metrowave
+
+      - name: Upload macOS DMG & App Bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Metrowave-macOS-universal
+          path: |
+            dist/Metrowave-*-macOS-*.dmg
+            dist/Metrowave-*-macOS-*.app.zip

@@ -9,6 +9,24 @@ tokio = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 notify = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 tray-icon = { workspace = true }
 wry = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19.0"
+tray-icon = { workspace = true, features = ["libappindicator"] }
+zbus = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { workspace = true }
+souvlaki = { workspace = true }
+dispatch2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }

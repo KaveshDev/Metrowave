@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Metrowave
+GenericName=Music Playe
+Comment=Native YouTube Music and local audio desktop client
+Exec=metrowave %u
+Icon=com.kavesh.metrowave
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=Music;Audio;Streaming;YouTube Music;Equalizer;
+MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
+StartupWMClass=com.kavesh.metrowave
+StartupNotify=true

@@ -42,8 +42,8 @@ pub use listen_together::{
     UserInfo, room_state_hash,
 };
 pub use logging::{
-    AppLogWriter, CrashReport, FileCrashStore, LATEST_RELEASE_URL, LatestRelease, ReleaseVersion,
-    SessionSentinel, UpdateChecker, newer_latest_release, redact_crash_report,
+    AppLogWriter, CrashReport, FileCrashStore, LATEST_RELEASE_URL, LatestRelease, ReleaseAsset,
+    ReleaseVersion, SessionSentinel, UpdateChecker, newer_latest_release, redact_crash_report,
     redact_diagnostic_text, redact_diagnostic_url,
 };
 pub use playlist_import::{

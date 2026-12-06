@@ -19,3 +19,10 @@ regex = { workspace = true }
 base64 = { workspace = true }
 urlencoding = { workspace = true }
 sys-locale = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["native-tls", "system-proxy"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { workspace = true }

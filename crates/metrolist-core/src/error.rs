@@ -16,7 +16,7 @@ pub enum CoreError {
     Media(#[from] metrolist_media::MediaError),
     #[error("Integrations error: {0}")]
     Integrations(#[from] metrolist_integrations::IntegrationsError),
-    #[error("Windows error: {0}")]
+    #[error("Platform error: {0}")]
     Win(#[from] metrolist_win::WinError),
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),

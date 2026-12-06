@@ -14,3 +14,7 @@ tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+aes-gcm = { workspace = true }
+getrandom = { workspace = true }

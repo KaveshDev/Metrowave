@@ -201,3 +201,107 @@ impl AudioDecoder {
         Ok(all)
     }
 }
+
+/// Parse a ReplayGain dB string like `"-4.25 dB"` or `"+1.5"` into `f64`.
+pub fn parse_replaygain_db(raw: &str) -> Option<f64> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches("dB")
+        .trim_end_matches("db")
+        .trim();
+    let val: f64 = cleaned.parse().ok()?;
+    val.is_finite().then_some(val)
+}
+
+/// Inspect container tags for ReplayGain / R128 track gain first, falling back to
+/// bounded RMS loudness integration over decoded PCM frames so local files get
+/// consistent `perceptual_loudness_db` (LUFS estimate) with low CPU cost.
+pub fn scan_local_loudness_db(path: &Path) -> Result<(f64, f64)> {
+    let file = File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let mut probed = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| MediaError::Decode(e.to_string()))?;
+
+    let mut replaygain_db: Option<f64> = None;
+    let mut r128_q78: Option<f64> = None;
+
+    let mut scan_tags = |tags: &[symphonia::core::meta::Tag]| {
+        for t in tags {
+            let k = t.raw.key.to_ascii_uppercase();
+            let v = t.raw.value.to_string();
+            if (k == "REPLAYGAIN_TRACK_GAIN" || k == "TXXX:REPLAYGAIN_TRACK_GAIN")
+                && let Some(db) = parse_replaygain_db(&v)
+            {
+                replaygain_db = Some(db);
+            } else if k == "R128_TRACK_GAIN"
+                && let Ok(q78) = v.trim().parse::<f64>()
+                && q78.is_finite()
+            {
+                r128_q78 = Some(q78 / 256.0);
+            }
+        }
+    };
+
+    if let Some(rev) = probed.metadata().current() {
+        scan_tags(&rev.media.tags);
+    }
+
+    if let Some(gain_db) = replaygain_db {
+        // ReplayGain reference level is -18 LUFS; a +gain_db boost implies source at (-18 - gain_db).
+        let lufs = (-18.0 - gain_db).clamp(-40.0, 0.0);
+        return Ok((lufs + 7.0, lufs));
+    }
+    if let Some(r128_db) = r128_q78 {
+        let lufs = (-23.0 - r128_db).clamp(-40.0, 0.0);
+        return Ok((lufs + 7.0, lufs));
+    }
+
+    let mut dec = AudioDecoder::from_path(path)?;
+    // Cap scan at ~90 seconds of frames so background scans finish fast with tiny CPU impact.
+    let max_samples = usize::from(dec.channels as u16) * (dec.sample_rate as usize).max(8000) * 90;
+    let mut sum_sq: f64 = 0.0;
+    let mut total_samples: usize = 0;
+
+    while total_samples < max_samples {
+        let Some(chunk) = dec.next_pcm_f32()? else {
+            break;
+        };
+        for &s in &chunk {
+            let v = f64::from(s);
+            sum_sq += v * v;
+        }
+        total_samples += chunk.len();
+    }
+
+    if total_samples == 0 || sum_sq <= 1e-12 {
+        return Ok((-7.0, -14.0));
+    }
+    let rms = (sum_sq / total_samples as f64).sqrt().max(1e-6);
+    // Approximate ITU-R BS.1770 integrated loudness offset from full-scale RMS
+    let lufs = (20.0 * rms.log10() - 0.691).clamp(-40.0, 0.0);
+    Ok((lufs + 7.0, lufs))
+}
+
+#[cfg(test)]
+mod replaygain_tests {
+    use super::parse_replaygain_db;
+
+    #[test]
+    fn parses_standard_replaygain_strings() {
+        assert_eq!(parse_replaygain_db("-4.50 dB"), Some(-4.5));
+        assert_eq!(parse_replaygain_db("+2.1 db"), Some(2.1));
+        assert_eq!(parse_replaygain_db("0"), Some(0.0));
+        assert_eq!(parse_replaygain_db("invalid"), None);
+    }
+}

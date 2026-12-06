@@ -5,11 +5,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
-use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, REG_DWORD, RRF_RT_REG_DWORD, RegCloseKey, RegGetValueW,
-    RegOpenKeyExW,
-};
-use windows::core::HSTRING;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatugenColorScheme {
@@ -45,7 +40,13 @@ pub struct MatugenPalette {
     pub dark: MatugenColorScheme,
 }
 
+#[cfg(windows)]
 fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_READ, REG_DWORD, RRF_RT_REG_DWORD, RegCloseKey, RegGetValueW,
+        RegOpenKeyExW,
+    };
+    use windows::core::HSTRING;
     unsafe {
         let mut hkey = Default::default();
         let subkey_w = HSTRING::from(subkey);
@@ -70,26 +71,187 @@ fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
     }
 }
 
-/// Reads Windows DWM `AccentColor` from `HKCU\SOFTWARE\Microsoft\Windows\DWM`
-/// and converts Windows `ABGR` DWORD into standard `ARGB` `0xFFRRGGBB`.
+/// Reads system accent color (`ARGB` `0xFFRRGGBB`): DWM `AccentColor` on Windows,
+/// XDG Desktop Portal / GNOME / KDE accent on Linux.
 pub fn read_windows_accent_color() -> Option<u32> {
-    let abgr = read_hkcu_dword(r"SOFTWARE\Microsoft\Windows\DWM", "AccentColor")?;
-    let r = abgr & 0xff;
-    let g = (abgr >> 8) & 0xff;
-    let b = (abgr >> 16) & 0xff;
-    Some(0xff00_0000 | (r << 16) | (g << 8) | b)
+    #[cfg(windows)]
+    {
+        let abgr = read_hkcu_dword(r"SOFTWARE\Microsoft\Windows\DWM", "AccentColor")?;
+        let r = abgr & 0xff;
+        let g = (abgr >> 8) & 0xff;
+        let b = (abgr >> 16) & 0xff;
+        Some(0xff00_0000 | (r << 16) | (g << 8) | b)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_accent_color()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_accent_color()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let v = ANDROID_ACCENT_COLOR.load(std::sync::atomic::Ordering::Relaxed);
+        (v != 0).then_some(v)
+    }
 }
 
-/// Reads Windows Personalize `AppsUseLightTheme` (returns `true` for dark mode).
+/// Reads OS dark mode preference (returns `true` for dark mode).
 pub fn prefers_dark_mode() -> bool {
-    match read_hkcu_dword(
-        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        "AppsUseLightTheme",
-    ) {
-        Some(0) => true,
-        Some(_) => false,
-        None => true,
+    #[cfg(windows)]
+    {
+        match read_hkcu_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+        ) {
+            Some(0) => true,
+            Some(_) => false,
+            None => true,
+        }
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux_prefers_dark_mode()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_prefers_dark_mode()
+    }
+    #[cfg(target_os = "android")]
+    {
+        ANDROID_DARK_MODE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_ACCENT_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "android")]
+static ANDROID_DARK_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(target_os = "android")]
+pub fn set_android_theme_hints(accent_argb: Option<u32>, dark_mode: bool) {
+    ANDROID_ACCENT_COLOR.store(
+        accent_argb.unwrap_or(0),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    ANDROID_DARK_MODE.store(dark_mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_default(key: &str) -> Option<String> {
+    let out = std::process::Command::new("defaults")
+        .args(["read", "-g", key])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_accent_color() -> Option<u32> {
+    let raw = read_macos_default("AppleAccentColor")?;
+    match raw.as_str() {
+        "-1" => Some(0xff8e_8e93), // Graphite
+        "0" => Some(0xffe0_383e),  // Red
+        "1" => Some(0xfff7_821b),  // Orange
+        "2" => Some(0xffff_c726),  // Yellow
+        "3" => Some(0xff62_ba46),  // Green
+        "4" => Some(0xff00_7aff),  // Blue
+        "5" => Some(0xffa5_50a7),  // Purple
+        "6" => Some(0xfff7_4f9e),  // Pink
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_prefers_dark_mode() -> bool {
+    read_macos_default("AppleInterfaceStyle").is_some_and(|v| v.eq_ignore_ascii_case("Dark"))
+}
+
+#[cfg(target_os = "linux")]
+fn read_gsettings(schema: &str, key: &str) -> Option<String> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(val.trim_matches('\'').to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_accent_color() -> Option<u32> {
+    // 1. GNOME 47+ accent-color setting
+    if let Some(name) = read_gsettings("org.gnome.desktop.interface", "accent-color") {
+        let argb = match name.as_str() {
+            "blue" => Some(0xff35_84e4),
+            "teal" => Some(0xff21_90a4),
+            "green" => Some(0xff3a_944a),
+            "yellow" => Some(0xffc8_8800),
+            "orange" => Some(0xffed_5b00),
+            "red" => Some(0xffe6_2d42),
+            "pink" => Some(0xffd5_6199),
+            "purple" => Some(0xff91_41ac),
+            "slate" => Some(0xff6f_8396),
+            _ => None,
+        };
+        if argb.is_some() {
+            return argb;
+        }
+    }
+    // 2. KDE Plasma kdeglobals [General] AccentColor=R,G,B
+    if let Some(cfg) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    {
+        let kde = cfg.join("kdeglobals");
+        if let Ok(text) = fs::read_to_string(kde) {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("AccentColor=") {
+                    let parts: Vec<u32> = rest
+                        .split(',')
+                        .filter_map(|p| p.trim().parse::<u32>().ok())
+                        .collect();
+                    if parts.len() >= 3 {
+                        return Some(
+                            0xff00_0000
+                                | ((parts[0] & 0xff) << 16)
+                                | ((parts[1] & 0xff) << 8)
+                                | (parts[2] & 0xff),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn linux_prefers_dark_mode() -> bool {
+    if let Some(scheme) = read_gsettings("org.gnome.desktop.interface", "color-scheme") {
+        if scheme == "prefer-dark" {
+            return true;
+        }
+        if scheme == "prefer-light" {
+            return false;
+        }
+    }
+    if let Some(theme) = read_gsettings("org.gnome.desktop.interface", "gtk-theme")
+        && theme.to_ascii_lowercase().contains("dark")
+    {
+        return true;
+    }
+    if let Ok(gtk_theme) = std::env::var("GTK_THEME")
+        && gtk_theme.to_ascii_lowercase().contains("dark")
+    {
+        return true;
+    }
+    true
 }
 
 pub fn default_matugen_path() -> PathBuf {

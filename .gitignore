@@ -1,4 +1,5 @@
 /target/
+/dist/
 /metrolist-ref/
 /rust/research/refs/
 **/*.rs.bk
@@ -6,3 +7,8 @@
 *.log
 .DS_Store
 Thumbs.db
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/

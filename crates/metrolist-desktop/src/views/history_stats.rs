@@ -8,7 +8,7 @@ use crate::theme::{
     MetroColors, danger_btn, outlined_card_style, surface_container_style, thin_scrollable_style,
     tonal_btn,
 };
-use crate::widgets::{cover_art_widget, format_bytes, format_duration_ms};
+use crate::widgets::{cover_art_widget, format_bytes, format_duration_ms, virtual_window_range};
 
 pub fn view_history<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
     let mut col = Column::new().spacing(14).padding([4, 8]);
@@ -34,7 +34,19 @@ pub fn view_history<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
             .padding(20),
         );
     } else {
-        for item in &state.history_rows {
+        const ROW_HEIGHT: f32 = 60.0;
+        const ROW_GAP: f32 = 14.0;
+        const ROW_STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
+        let total = state.history_rows.len();
+        let rel_scroll = (state.scroll_offset_for("history:main") - 48.0).max(0.0);
+        let (start_idx, end_idx) =
+            virtual_window_range(total, ROW_STRIDE, rel_scroll, state.main_viewport_height, 6);
+        if start_idx > 0 {
+            col = col.push(
+                Space::new().height(Length::Fixed((start_idx as f32) * ROW_STRIDE - ROW_GAP)),
+            );
+        }
+        for item in state.history_rows.iter().take(end_idx).skip(start_idx) {
             let thumb = item
                 .thumbnail_url
                 .as_deref()
@@ -107,12 +119,24 @@ pub fn view_history<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
                     .align_y(Alignment::Center)
                     .padding([8, 10]),
                 )
+                .height(Length::Fixed(ROW_HEIGHT))
                 .style(surface_container_style(c.surface_container_low, 10.0)),
             );
+        }
+        if end_idx < total {
+            let rem = total - end_idx;
+            col = col.push(Space::new().height(Length::Fixed(
+                ((rem as f32) * ROW_STRIDE - ROW_GAP).max(0.0),
+            )));
         }
     }
 
     scrollable(col)
+        .on_scroll(|vp| Message::ScrollChanged {
+            key: "history:main".into(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .height(Length::Fill)
         .style(thin_scrollable_style(c.clone()))
         .into()

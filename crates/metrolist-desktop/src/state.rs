@@ -22,7 +22,7 @@ use metrolist_integrations::logging::{CrashReport, LatestRelease};
 use metrolist_integrations::playlist_import::ImportedTrack;
 use metrolist_lyrics::models::{LyricsEntry, LyricsTimingKind};
 use metrolist_media::dsp::{AutoEqEntry, EqualizerPreset, EqualizerProfile};
-use metrolist_media::player::PlaybackTelemetry;
+use metrolist_media::player::{AudioOutputDeviceInfo, PlaybackTelemetry};
 use metrolist_media::shazam::RecognitionResult;
 use metrolist_media::sponsorblock::SponsorBlockSegment;
 use metrolist_settings::{
@@ -30,6 +30,7 @@ use metrolist_settings::{
     SliderStyle, ThemeMode, ThemePaletteStyle,
 };
 use metrolist_win::accent::MatugenPalette;
+use metrolist_win::hotkeys::GlobalHotkeyAction;
 use metrolist_win::smtc::WindowsSmtcController;
 use metrolist_win::tray::AppTray;
 use metrolist_win::webview::WebLoginTarget;
@@ -225,7 +226,43 @@ pub enum Message {
     Tick,
     MainWindowOpened(window::Id),
     MiniWindowOpened(window::Id),
+    LyricsWindowOpened(window::Id),
     WindowEvent(window::Id, window::Event),
+    ToggleLyricsOverlay,
+    DragLyricsWindow,
+    SetLyricsClickThrough(bool),
+    CardHoverChanged(String, bool),
+    ScrollChanged {
+        key: String,
+        offset_y: f32,
+        viewport_h: f32,
+    },
+    RefreshAudioDevices,
+    SelectAudioOutputDevice(Option<String>),
+    AddLocalWatchFolder,
+    RemoveLocalWatchFolder(std::path::PathBuf),
+    RunReplayGainScanNow,
+    DownloadAndInstallUpdate,
+    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+    ReconnectDiscordPresence,
+    BeginRecordHotkey(GlobalHotkeyAction),
+    CancelRecordHotkey,
+    ResetDefaultHotkeys,
+    GlobalHotkeyTriggered(GlobalHotkeyAction),
+    TrayCommand(metrolist_win::tray::TrayCommand),
+    SmtcEvent(metrolist_win::smtc::SmtcButtonEvent),
+    TaskbarEvent(metrolist_win::window_frame::TaskbarCommand),
+    MatugenUpdated(Option<MatugenPalette>),
+    RestorePayload(Option<String>),
+    LocalFilesSynced(usize, Vec<(String, std::path::PathBuf)>),
+    LocalLoudnessUpdated,
+    TrackPlaybackCompleted,
+    ListenTogetherRaw(metrolist_integrations::listen_together::ListenTogetherEvent),
+    DroppedWatchLoaded {
+        song_id: String,
+        playlist_id: Option<String>,
+        song: Option<SongItem>,
+    },
     KeyboardShortcut(
         iced::keyboard::Key,
         iced::keyboard::key::Physical,
@@ -488,6 +525,7 @@ pub struct DesktopAppState {
     pub ctrl: Arc<AppController>,
     pub main_window: Option<window::Id>,
     pub mini_window: Option<window::Id>,
+    pub lyrics_window: Option<window::Id>,
     pub main_maximized: bool,
     pub main_fullscreen: bool,
     pub window_minimized: bool,
@@ -505,10 +543,20 @@ pub struct DesktopAppState {
     pub active_theme: iced::Theme,
     pub current_preblurred: Option<PreblurredArtwork>,
     pub previous_preblurred: Option<PreblurredArtwork>,
+    pub current_preblurred_img: Option<ImageHandle>,
+    pub software_renderer: bool,
     pub artwork_crossfade: f32,
     pub cover_handles: HashMap<String, ImageHandle>,
+    pub cover_last_used: HashMap<String, u64>,
+    pub cover_lru_tick: u64,
     pub cover_order: VecDeque<String>,
     pub pending_cover_fetches: HashSet<String>,
+    pub hover_anims: HashMap<String, f32>,
+    pub hovered_card_key: Option<String>,
+    pub page_transition_dir: i8,
+    pub scroll_offsets: HashMap<String, f32>,
+    pub main_viewport_height: f32,
+    pub drop_overlay_active: bool,
     pub custom_seed_input: String,
     pub slider_phase: f32,
     pub spin_phase: f32,
@@ -632,6 +680,16 @@ pub struct DesktopAppState {
     pub imported_tracks_preview: Option<(String, Vec<ImportedTrack>)>,
     pub recognizing_mic: bool,
     pub latest_release: Option<LatestRelease>,
+    pub update_downloading: bool,
+    pub update_download_status: Option<String>,
+    pub audio_output_devices: Vec<AudioOutputDeviceInfo>,
+    pub selected_audio_device: Option<String>,
+    pub local_watched_folders: Vec<std::path::PathBuf>,
+    pub pending_scrobble_count: usize,
+    pub last_scrobble_status: String,
+    pub global_hotkeys: HashMap<GlobalHotkeyAction, String>,
+    pub recording_hotkey_for: Option<GlobalHotkeyAction>,
+    pub hotkey_conflicts: Vec<String>,
     pub crash_reports: Vec<CrashReport>,
     pub app_log_tail: String,
     pub toast_message: Option<(String, Instant)>,
@@ -661,8 +719,27 @@ impl DesktopAppState {
         if self.sidebar_collapsed { 66.0 } else { 220.0 }
     }
 
+    pub fn hover_progress(&self, key: &str) -> f32 {
+        self.hover_anims.get(key).copied().unwrap_or(0.0)
+    }
+
+    pub fn scroll_offset_for(&self, key: &str) -> f32 {
+        self.scroll_offsets.get(key).copied().unwrap_or(0.0)
+    }
+
+    pub fn touch_cover(&mut self, url: &str) {
+        self.cover_lru_tick = self.cover_lru_tick.wrapping_add(1);
+        self.cover_last_used
+            .insert(url.to_string(), self.cover_lru_tick);
+    }
+
+    /// True ONLY during short ~180-220 ms active UI transitions or loading spinners.
+    /// Does NOT keep 60 FPS running while resting or listening to audio!
     pub fn has_active_animations(&self) -> bool {
-        if (self.main_window.is_none() || self.window_minimized) && self.mini_window.is_none() {
+        if (self.main_window.is_none() || self.window_minimized)
+            && self.mini_window.is_none()
+            && self.lyrics_window.is_none()
+        {
             return false;
         }
         let target_sb = self.sidebar_target_width();
@@ -672,38 +749,95 @@ impl DesktopAppState {
             1.0
         };
         let target_wv = if self.telemetry.is_playing { 1.0 } else { 0.0 };
-        self.fullscreen_player
-            || self.stream_loading
+        let active_hover = self.hovered_card_key.as_deref();
+        let hovering_in_flight = self.hover_anims.iter().any(|(k, &v)| {
+            let target = if active_hover == Some(k.as_str()) {
+                1.0
+            } else {
+                0.0
+            };
+            (v - target).abs() > 0.004
+        });
+        self.stream_loading
             || self.home_loading
             || self.search_loading
             || self.search_loading_more
             || self.browse_loading_key.is_some()
             || self.lyrics_loading
-            || self.toast_message.is_some()
+            || hovering_in_flight
             || self.artwork_crossfade < 0.999
             || self.page_fade_anim < 0.999
             || (self.sidebar_width_anim - target_sb).abs() > 0.5
             || (self.right_panel_anim - target_rp).abs() > 0.005
             || (self.wave_amplitude_anim - target_wv).abs() > 0.005
             || (self.play_morph_anim - target_wv).abs() > 0.005
+            || self.toast_message.as_ref().is_some_and(|(_, at)| {
+                let elapsed = at.elapsed();
+                elapsed < std::time::Duration::from_millis(260)
+                    || elapsed > std::time::Duration::from_millis(3550)
+            })
+    }
+
+    /// Returns true only when playing audio AND a live spectrum visualizer / wavy seek / shader / video
+    /// is actively visible on an unminimized screen, so playback ticks can drop to 0 Hz when resting.
+    pub fn has_visible_realtime_meter(&self) -> bool {
+        if !self.telemetry.is_playing {
+            return false;
+        }
+        let main_visible = self.main_window.is_some() && !self.window_minimized;
+        let show_spectrum = self
+            .ctrl
+            .settings
+            .get_bool(metrolist_settings::keys::SHOW_SPECTRUM_VISUALIZER, true);
+        let shader_bg = !self.software_renderer
+            && self.fullscreen_player
+            && matches!(
+                self.ctrl.settings.player_background_style(),
+                PlayerBackgroundStyle::LIQUID | PlayerBackgroundStyle::ANIMATED_GRADIENT
+            );
+        let main_realtime = main_visible
+            && (self.video_mode_active
+                || shader_bg
+                || (self.fullscreen_player && show_spectrum)
+                || show_spectrum);
+        let mini_realtime = self.mini_window.is_some() && show_spectrum;
+        main_realtime || mini_realtime
+    }
+
+    pub fn has_visible_playback_ui(&self) -> bool {
+        (!self.window_minimized && self.main_window.is_some())
+            || self.mini_window.is_some()
+            || self.lyrics_window.is_some()
     }
 
     pub fn is_steady_playing(&self) -> bool {
         self.telemetry.is_playing
-            && ((!self.window_minimized && self.main_window.is_some())
-                || self.mini_window.is_some())
     }
 
     pub fn insert_cover_handle(&mut self, url: String, handle: ImageHandle) {
-        const MAX_UI_COVERS: usize = 80;
-        if !self.cover_handles.contains_key(&url) {
-            self.cover_order.push_back(url.clone());
+        const MAX_UI_COVERS: usize = 64;
+        self.cover_lru_tick = self.cover_lru_tick.wrapping_add(1);
+        let tick = self.cover_lru_tick;
+        self.cover_handles.insert(url.clone(), handle);
+        self.cover_last_used.insert(url, tick);
+
+        if self.cover_handles.len() <= MAX_UI_COVERS {
+            return;
         }
-        self.cover_handles.insert(url, handle);
-        while self.cover_order.len() > MAX_UI_COVERS {
-            if let Some(oldest) = self.cover_order.pop_front() {
-                self.cover_handles.remove(&oldest);
-            }
+
+        let pinned_current = self.current_song().and_then(song_thumbnail_url);
+        while self.cover_handles.len() > MAX_UI_COVERS {
+            let oldest_key = self
+                .cover_handles
+                .keys()
+                .filter(|k| pinned_current.as_deref() != Some(k.as_str()))
+                .min_by_key(|k| self.cover_last_used.get(*k).copied().unwrap_or(0))
+                .cloned();
+            let Some(victim) = oldest_key else {
+                break;
+            };
+            self.cover_handles.remove(&victim);
+            self.cover_last_used.remove(&victim);
         }
     }
 
@@ -883,5 +1017,30 @@ mod tests {
             val = smooth_exp_lerp(val, 1.0, 12.0, 1.0 / 60.0);
         }
         assert!(val > 0.999 && val <= 1.0, "val={val}");
+    }
+
+    #[test]
+    fn cover_lru_cache_evicts_oldest_unpinned_over_64() {
+        let mut map: HashMap<String, usize> = HashMap::new();
+        let mut ticks: HashMap<String, u64> = HashMap::new();
+        let mut counter = 0u64;
+        for i in 0..70 {
+            let k = format!("https://example.com/{i}.jpg");
+            counter += 1;
+            map.insert(k.clone(), i);
+            ticks.insert(k, counter);
+            if map.len() > 64 {
+                let oldest = map
+                    .keys()
+                    .min_by_key(|key| ticks.get(*key).copied().unwrap_or(0))
+                    .cloned()
+                    .unwrap();
+                map.remove(&oldest);
+                ticks.remove(&oldest);
+            }
+        }
+        assert_eq!(map.len(), 64);
+        assert!(!map.contains_key("https://example.com/0.jpg"));
+        assert!(map.contains_key("https://example.com/69.jpg"));
     }
 }

@@ -1,0 +1,36 @@
+[package]
+name = "metrolist-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "metrowave_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+metrolist-settings = { path = "../metrolist-settings" }
+metrolist-db = { path = "../metrolist-db" }
+metrolist-innertube = { path = "../metrolist-innertube" }
+metrolist-lyrics = { path = "../metrolist-lyrics" }
+metrolist-media = { path = "../metrolist-media" }
+metrolist-integrations = { path = "../metrolist-integrations" }
+metrolist-win = { path = "../metrolist-win" }
+metrolist-core = { path = "../metrolist-core" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+jni = { workspace = true }
+urlencoding = { workspace = true }
+base64 = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni_rpv = { package = "jni", version = "0.22.4", default-features = false }
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["native-tls", "system-proxy"] }

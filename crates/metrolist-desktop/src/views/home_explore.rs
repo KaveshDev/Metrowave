@@ -1,5 +1,5 @@
 use iced::widget::{
-    Column, Row, Space, button, column, container, mouse_area, row, scrollable, text, tooltip,
+    Column, Row, Space, button, column, container, mouse_area, row, scrollable, text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use metrolist_core::{AppController, apply_artist_alias};
@@ -8,11 +8,12 @@ use metrolist_innertube::models::{BrowseItem, HomeSection, SearchFilter, SongIte
 use crate::icons::{Icon, render_icon};
 use crate::state::{DesktopAppState, Message, ModalOverlay, NavDestination, browse_destination};
 use crate::theme::{
-    MetroColors, filled_btn, ghost_btn, outlined_card_style, surface_container_style,
+    MetroColors, ghost_btn, list_row_btn, mix_color, outlined_card_style, surface_container_style,
     thin_scrollable_style, tonal_btn,
 };
 use crate::widgets::{
-    cover_art_widget, ellipsize, format_duration_secs, loading_indicator_row, pill_badge,
+    cover_art_widget, ellipsize, format_duration_secs, hover_card, loading_indicator_row,
+    pill_badge, smooth_cubic_out, virtual_window_range,
 };
 
 pub fn view_home<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -217,7 +218,7 @@ pub fn view_home_section<'a>(
             let mut r = Row::new().spacing(10);
             for (offset, item) in chunk.iter().enumerate() {
                 if let YTItem::Browse(b) = item {
-                    r = r.push(view_browse_pill_card(c, b, offset + sec.title.len()));
+                    r = r.push(view_browse_pill_card(state, c, b, offset + sec.title.len()));
                 }
             }
             grid = grid.push(r);
@@ -241,6 +242,7 @@ pub fn view_home_section<'a>(
 }
 
 pub fn view_browse_pill_card<'a>(
+    state: &'a DesktopAppState,
     c: &MetroColors,
     b: &'a BrowseItem,
     seed: usize,
@@ -255,59 +257,68 @@ pub fn view_browse_pill_card<'a>(
     ];
     let stripe_idx = (seed + b.title.bytes().map(usize::from).sum::<usize>()) % STRIPES.len();
     let stripe = STRIPES[stripe_idx];
-    let bg = c.surface_container_low;
-    let hover_bg = c.surface_container_high;
+    let hkey = format!("browse:{}:{}", b.id, b.title);
+    let t = smooth_cubic_out(state.hover_progress(&hkey));
+    let bg = mix_color(c.surface_container_low, c.surface_container_high, 0.85 * t);
     let fg = c.on_surface;
-    let border_col = c.outline_variant;
+    let border_col = mix_color(c.outline_variant, stripe, 0.45 * t);
 
-    button(
-        row![
-            container(
-                Space::new()
-                    .width(Length::Fixed(6.0))
-                    .height(Length::Fixed(28.0))
-            )
-            .style(move |_| container::Style {
-                background: Some(Background::Color(stripe)),
-                border: Border {
-                    radius: 3.0.into(),
+    mouse_area(
+        button(
+            row![
+                container(
+                    Space::new()
+                        .width(Length::Fixed(6.0))
+                        .height(Length::Fixed(28.0))
+                )
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(stripe)),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
+                }),
+                Space::new().width(Length::Fixed(10.0)),
+                container(
+                    text(ellipsize(&b.title, 28))
+                        .size(13)
+                        .wrapping(text::Wrapping::None)
+                        .color(fg),
+                )
+                .width(Length::Fill)
+                .clip(true),
+                render_icon(Icon::Forward, 15.0, c.on_surface_variant),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::FillPortion(1))
+        .padding([10, 12])
+        .style(move |_, status| {
+            let pressed = matches!(status, button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if pressed {
+                    mix_color(bg, fg, 0.1)
+                } else {
+                    bg
+                })),
+                text_color: fg,
+                border: Border {
+                    color: border_col,
+                    width: 1.0,
+                    radius: 12.0.into(),
                 },
                 ..Default::default()
-            }),
-            Space::new().width(Length::Fixed(10.0)),
-            container(
-                text(ellipsize(&b.title, 28))
-                    .size(13)
-                    .wrapping(text::Wrapping::None)
-                    .color(fg),
-            )
-            .width(Length::Fill)
-            .clip(true),
-            render_icon(Icon::Forward, 15.0, c.on_surface_variant),
-        ]
-        .align_y(Alignment::Center),
+            }
+        })
+        .on_press(Message::Navigate(browse_destination(
+            b.id.clone(),
+            b.title.clone(),
+            b.params.clone(),
+        ))),
     )
-    .width(Length::FillPortion(1))
-    .padding([10, 12])
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hovered { hover_bg } else { bg })),
-            text_color: fg,
-            border: Border {
-                color: border_col,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(Message::Navigate(browse_destination(
-        b.id.clone(),
-        b.title.clone(),
-        b.params.clone(),
-    )))
+    .on_enter(Message::CardHoverChanged(hkey.clone(), true))
+    .on_exit(Message::CardHoverChanged(hkey, false))
     .into()
 }
 
@@ -433,51 +444,47 @@ pub fn view_yt_item_card<'a>(
     };
 
     let item_pin = item.clone();
-    container(
-        column![
-            mouse_area(
-                column![
-                    cover_art_widget(thumb, 140.0, art_radius, &title, c),
-                    container(
-                        text(ellipsize(&title, 20))
-                            .size(13)
-                            .wrapping(text::Wrapping::None)
-                            .color(c.on_surface),
-                    )
-                    .width(Length::Fixed(140.0))
-                    .clip(true),
-                    container(
-                        text(ellipsize(&subtitle, 23))
-                            .size(11)
-                            .wrapping(text::Wrapping::None)
-                            .color(c.on_surface_variant),
-                    )
-                    .width(Length::Fixed(140.0))
-                    .clip(true),
-                ]
-                .spacing(6)
-                .width(Length::Fixed(140.0)),
-            )
-            .interaction(iced::mouse::Interaction::Pointer)
-            .on_press(msg),
-            row![
-                Space::new().width(Length::Fill),
-                button(text("Pin").size(10).color(c.on_surface_variant))
-                    .padding([2, 6])
-                    .style(ghost_btn(c.clone(), 6.0))
-                    .on_press(Message::PinSpeedDial(item_pin)),
+    let card_key = format!("yt:{}:{}:{idx_in_sec}", sec.title, title);
+    let hover_t = state.hover_progress(&card_key);
+    let card_content: Element<'a, Message> = column![
+        mouse_area(
+            column![
+                cover_art_widget(thumb, 140.0, art_radius, &title, c),
+                container(
+                    text(ellipsize(&title, 20))
+                        .size(13)
+                        .wrapping(text::Wrapping::None)
+                        .color(c.on_surface),
+                )
+                .width(Length::Fixed(140.0))
+                .clip(true),
+                container(
+                    text(ellipsize(&subtitle, 23))
+                        .size(11)
+                        .wrapping(text::Wrapping::None)
+                        .color(c.on_surface_variant),
+                )
+                .width(Length::Fixed(140.0))
+                .clip(true),
             ]
+            .spacing(6)
             .width(Length::Fixed(140.0)),
+        )
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(msg),
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Pin").size(10).color(c.on_surface_variant))
+                .padding([2, 6])
+                .style(ghost_btn(c.clone(), 6.0))
+                .on_press(Message::PinSpeedDial(item_pin)),
         ]
-        .spacing(4),
-    )
-    .padding(10)
-    .style(outlined_card_style(
-        c.surface_container_low,
-        c.outline_variant,
-        14.0,
-    ))
-    .into()
+        .width(Length::Fixed(140.0)),
+    ]
+    .spacing(4)
+    .into();
+
+    hover_card(c, hover_t, card_key, 14.0, 10, card_content, None, true)
 }
 
 pub fn view_explore<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -602,6 +609,8 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
         );
     }
 
+    let mut enable_virtual_scroll = false;
+
     if state.search_loading {
         col = col.push(loading_indicator_row(
             c,
@@ -626,8 +635,17 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                 .padding(16),
             );
         } else {
+            enable_virtual_scroll = total_items > 48;
+            let mut y_cursor: f32 = 96.0;
             for sec in &filtered_page.sections {
-                col = col.push(view_search_items_list(state, c, &sec.title, &sec.items));
+                col = col.push(view_search_items_list_windowed(
+                    state,
+                    c,
+                    &sec.title,
+                    sec.items.clone(),
+                    enable_virtual_scroll.then_some(y_cursor),
+                ));
+                y_cursor += search_section_height(&sec.title, sec.items.len()) + 14.0;
             }
             if filtered_page.continuation.is_some() {
                 if state.search_loading_more {
@@ -650,9 +668,10 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
             }
         }
     } else if let Some(ref summary) = state.search_summary {
+        let mut y_cursor: f32 = 96.0;
         let trimmed = state.search_query.trim().to_ascii_lowercase();
-        if !trimmed.is_empty() {
-            let local_matches: Vec<YTItem> = state
+        let local_matches: Vec<YTItem> = if !trimmed.is_empty() {
+            state
                 .lib_songs
                 .iter()
                 .filter(|s| {
@@ -663,15 +682,28 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                 })
                 .take(8)
                 .map(|s| YTItem::Song(AppController::song_item_from_db(s)))
-                .collect();
-            if !local_matches.is_empty() {
-                col = col.push(view_search_items_list_owned(
-                    state,
-                    c,
-                    "In Your Library",
-                    local_matches,
-                ));
-            }
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let total_items: usize = local_matches.len()
+            + summary
+                .summaries
+                .iter()
+                .map(|g| g.items.len())
+                .sum::<usize>();
+        enable_virtual_scroll = total_items > 48;
+
+        if !local_matches.is_empty() {
+            let count = local_matches.len();
+            col = col.push(view_search_items_list_windowed(
+                state,
+                c,
+                "In Your Library",
+                local_matches,
+                enable_virtual_scroll.then_some(y_cursor),
+            ));
+            y_cursor += search_section_height("In Your Library", count) + 14.0;
         }
 
         if summary.online_search_failed {
@@ -692,6 +724,7 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                 .padding(12)
                 .style(outlined_card_style(c.surface_container_low, c.error, 12.0)),
             );
+            y_cursor += 64.0;
         }
 
         if summary.summaries.is_empty() {
@@ -709,15 +742,49 @@ pub fn view_search<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
             );
         } else {
             for grp in &summary.summaries {
-                col = col.push(view_search_items_list(state, c, &grp.title, &grp.items));
+                col = col.push(view_search_items_list_windowed(
+                    state,
+                    c,
+                    &grp.title,
+                    grp.items.clone(),
+                    enable_virtual_scroll.then_some(y_cursor),
+                ));
+                y_cursor += search_section_height(&grp.title, grp.items.len()) + 14.0;
             }
         }
     }
 
-    scrollable(col)
+    let mut scroller = scrollable(col)
         .height(Length::Fill)
-        .style(thin_scrollable_style(c.clone()))
-        .into()
+        .style(thin_scrollable_style(c.clone()));
+    if enable_virtual_scroll {
+        let scroll_key = "search:main".to_string();
+        scroller = scroller.on_scroll(move |vp| Message::ScrollChanged {
+            key: scroll_key.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        });
+    }
+    scroller.into()
+}
+
+const SEARCH_ROW_HEIGHT: f32 = 62.0;
+const SEARCH_ROW_GAP: f32 = 8.0;
+const SEARCH_ROW_STRIDE: f32 = SEARCH_ROW_HEIGHT + SEARCH_ROW_GAP;
+const SEARCH_HEADING_STRIDE: f32 = 30.0;
+
+fn search_section_height(heading: &str, count: usize) -> f32 {
+    let head = if heading.is_empty() {
+        0.0
+    } else {
+        SEARCH_HEADING_STRIDE
+    };
+    let rows = if count == 0 {
+        0.0
+    } else {
+        (count as f32) * SEARCH_ROW_STRIDE - SEARCH_ROW_GAP
+    };
+    head + rows
 }
 
 pub fn view_search_items_list<'a>(
@@ -726,28 +793,102 @@ pub fn view_search_items_list<'a>(
     heading: &'a str,
     items: &'a [YTItem],
 ) -> Element<'a, Message> {
-    view_search_items_list_owned(state, c, heading, items.to_vec())
+    view_search_items_list_windowed(state, c, heading, items.to_vec(), None)
 }
 
-pub fn view_search_items_list_owned<'a>(
+fn view_search_items_list_windowed<'a>(
     state: &'a DesktopAppState,
     c: &MetroColors,
     heading: &str,
     items: Vec<YTItem>,
+    section_start_y: Option<f32>,
 ) -> Element<'a, Message> {
-    let mut col = Column::new().spacing(8);
-    if !heading.is_empty() {
-        col = col.push(text(heading.to_string()).size(16).color(c.on_surface));
-    }
-    let songs: Vec<SongItem> = items
-        .iter()
-        .filter_map(|it| match it {
-            YTItem::Song(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
+    let total = items.len();
+    let head_h = if heading.is_empty() {
+        0.0
+    } else {
+        SEARCH_HEADING_STRIDE
+    };
 
-    for it in items {
+    let (start_idx, end_idx) = if let Some(sec_y) = section_start_y {
+        let scroll_y = state.scroll_offset_for("search:main");
+        let vp_h = state.main_viewport_height.max(400.0);
+        let body_y = sec_y + head_h;
+        let rows_h = if total == 0 {
+            0.0
+        } else {
+            (total as f32) * SEARCH_ROW_STRIDE - SEARCH_ROW_GAP
+        };
+        let body_end = body_y + rows_h;
+        if body_end + 320.0 < scroll_y || body_y > scroll_y + vp_h + 320.0 {
+            return Space::new()
+                .height(Length::Fixed((head_h + rows_h).max(0.0)))
+                .into();
+        }
+        let rel_scroll = (scroll_y - body_y).max(0.0);
+        virtual_window_range(total, SEARCH_ROW_STRIDE, rel_scroll, vp_h, 5)
+    } else {
+        (0, total)
+    };
+
+    let mut col = Column::new().spacing(SEARCH_ROW_GAP);
+    if !heading.is_empty() {
+        col = col.push(
+            container(text(heading.to_string()).size(16).color(c.on_surface))
+                .height(Length::Fixed(22.0)),
+        );
+    }
+
+    if start_idx > 0 {
+        col = col.push(Space::new().height(Length::Fixed(
+            ((start_idx as f32) * SEARCH_ROW_STRIDE - SEARCH_ROW_GAP).max(0.0),
+        )));
+    }
+
+    let has_visible_song = items
+        .iter()
+        .take(end_idx)
+        .skip(start_idx)
+        .any(|it| matches!(it, YTItem::Song(_)));
+    let songs: Vec<SongItem> = if has_visible_song {
+        let mut collected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for it in &items {
+            if let YTItem::Song(s) = it
+                && seen.insert(s.id.clone())
+            {
+                collected.push(s.clone());
+            }
+        }
+        if let NavDestination::Search(_) = state.destination {
+            if let Some(ref summary) = state.search_summary {
+                for grp in &summary.summaries {
+                    for it in &grp.items {
+                        if let YTItem::Song(s) = it
+                            && seen.insert(s.id.clone())
+                        {
+                            collected.push(s.clone());
+                        }
+                    }
+                }
+            } else if let Some(ref filtered) = state.search_filtered_page {
+                for sec in &filtered.sections {
+                    for it in &sec.items {
+                        if let YTItem::Song(s) = it
+                            && seen.insert(s.id.clone())
+                        {
+                            collected.push(s.clone());
+                        }
+                    }
+                }
+            }
+        }
+        collected
+    } else {
+        Vec::new()
+    };
+
+    for it in items.into_iter().take(end_idx).skip(start_idx) {
         let thumb = match &it {
             YTItem::Song(s) => state.cover_for_song(s),
             _ => it
@@ -759,6 +900,7 @@ pub fn view_search_items_list_owned<'a>(
                 let s_clone = s.clone();
                 let list_clone = songs.clone();
                 let idx = list_clone.iter().position(|x| x.id == s.id).unwrap_or(0);
+                let is_current = state.current_song().is_some_and(|cur| cur.id == s.id);
                 let artists = s
                     .artists
                     .iter()
@@ -856,66 +998,44 @@ pub fn view_search_items_list_owned<'a>(
                 let s_end = s_clone.clone();
                 let s_dl = s_clone.clone();
                 let s_pl = s_clone;
+                let row_content = row![
+                    cover_art_widget(thumb, 46.0, 8.0, &s.title, c),
+                    Space::new().width(Length::Fixed(12.0)),
+                    container(text_col).width(Length::Fill).clip(true),
+                    text(dur).size(12).color(c.on_surface_variant),
+                    button(render_icon(Icon::Queue, 16.0, c.on_surface_variant))
+                        .padding(6)
+                        .style(ghost_btn(c.clone(), 10.0))
+                        .on_press(Message::EnqueueNext(s_next)),
+                    button(render_icon(Icon::Add, 16.0, c.on_surface_variant))
+                        .padding(6)
+                        .style(ghost_btn(c.clone(), 10.0))
+                        .on_press(Message::OpenModal(ModalOverlay::AddToPlaylist(Box::new(
+                            s_pl
+                        )))),
+                    button(render_icon(Icon::Downloads, 15.0, c.on_surface_variant))
+                        .padding(6)
+                        .style(ghost_btn(c.clone(), 10.0))
+                        .on_press(Message::DownloadSong(s_dl)),
+                    button(render_icon(Icon::MoreVert, 15.0, c.on_surface_variant))
+                        .padding(6)
+                        .style(ghost_btn(c.clone(), 10.0))
+                        .on_press(Message::EnqueueEnd(s_end)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center);
                 col = col.push(
-                    container(
-                        row![
-                            mouse_area(
-                                row![
-                                    cover_art_widget(thumb, 46.0, 8.0, &s.title, c),
-                                    Space::new().width(Length::Fixed(12.0)),
-                                    container(text_col).width(Length::Fill).clip(true),
-                                    text(dur).size(12).color(c.on_surface_variant),
-                                ]
-                                .align_y(Alignment::Center)
-                                .width(Length::Fill),
-                            )
-                            .interaction(iced::mouse::Interaction::Pointer)
-                            .on_press(Message::PlaySongList {
-                                songs: list_clone,
-                                start_index: idx,
-                                source_title: Some(heading_str),
-                                playlist_id: None,
-                            }),
-                            tooltip(
-                                button(render_icon(Icon::Queue, 16.0, c.on_surface_variant))
-                                    .padding(6)
-                                    .style(ghost_btn(c.clone(), 10.0))
-                                    .on_press(Message::EnqueueNext(s_next)),
-                                text("Play next").size(12),
-                                tooltip::Position::Top,
-                            ),
-                            tooltip(
-                                button(render_icon(Icon::Add, 16.0, c.on_surface_variant))
-                                    .padding(6)
-                                    .style(ghost_btn(c.clone(), 10.0))
-                                    .on_press(Message::OpenModal(ModalOverlay::AddToPlaylist(
-                                        Box::new(s_pl)
-                                    ))),
-                                text("Add to playlist").size(12),
-                                tooltip::Position::Top,
-                            ),
-                            tooltip(
-                                button(render_icon(Icon::Downloads, 15.0, c.on_surface_variant))
-                                    .padding(6)
-                                    .style(ghost_btn(c.clone(), 10.0))
-                                    .on_press(Message::DownloadSong(s_dl)),
-                                text("Download").size(12),
-                                tooltip::Position::Top,
-                            ),
-                            tooltip(
-                                button(render_icon(Icon::MoreVert, 15.0, c.on_surface_variant))
-                                    .padding(6)
-                                    .style(ghost_btn(c.clone(), 10.0))
-                                    .on_press(Message::EnqueueEnd(s_end)),
-                                text("Add to end of queue").size(12),
-                                tooltip::Position::Top,
-                            ),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .padding([6, 10]),
-                    )
-                    .style(surface_container_style(c.surface_container_low, 10.0)),
+                    button(row_content)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(SEARCH_ROW_HEIGHT))
+                        .padding([6, 10])
+                        .style(list_row_btn(c.clone(), is_current, 10.0))
+                        .on_press(Message::PlaySongList {
+                            songs: list_clone,
+                            start_index: idx,
+                            source_title: Some(heading_str),
+                            playlist_id: None,
+                        }),
                 );
             }
             YTItem::Album(a) => {
@@ -965,34 +1085,34 @@ pub fn view_search_items_list_owned<'a>(
             }
             YTItem::Episode(ep) => {
                 let s = ep.to_song_item();
+                let ep_body = row![
+                    cover_art_widget(thumb, 44.0, 8.0, &ep.title, c),
+                    Space::new().width(Length::Fixed(12.0)),
+                    column![
+                        text(ep.title.clone()).size(14).color(c.on_surface),
+                        text(
+                            ep.publish_date_text
+                                .clone()
+                                .unwrap_or_else(|| "Episode".to_string())
+                        )
+                        .size(12)
+                        .color(c.on_surface_variant),
+                    ]
+                    .spacing(2),
+                ]
+                .align_y(Alignment::Center);
                 col = col.push(
-                    button(
-                        row![
-                            cover_art_widget(thumb, 44.0, 8.0, &ep.title, c),
-                            Space::new().width(Length::Fixed(12.0)),
-                            column![
-                                text(ep.title.clone()).size(14).color(c.on_surface),
-                                text(
-                                    ep.publish_date_text
-                                        .clone()
-                                        .unwrap_or_else(|| "Episode".to_string())
-                                )
-                                .size(12)
-                                .color(c.on_surface_variant),
-                            ]
-                            .spacing(2),
-                        ]
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([8, 10])
-                    .style(filled_btn_or_row(c.clone()))
-                    .on_press(Message::PlaySongList {
-                        songs: vec![s],
-                        start_index: 0,
-                        source_title: Some(ep.title),
-                        playlist_id: ep.podcast_id,
-                    }),
+                    button(ep_body)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(SEARCH_ROW_HEIGHT))
+                        .padding([8, 10])
+                        .style(list_row_btn(c.clone(), false, 10.0))
+                        .on_press(Message::PlaySongList {
+                            songs: vec![s],
+                            start_index: 0,
+                            source_title: Some(ep.title),
+                            playlist_id: ep.podcast_id,
+                        }),
                 );
             }
             YTItem::Browse(b) => {
@@ -1000,6 +1120,12 @@ pub fn view_search_items_list_owned<'a>(
                 col = col.push(generic_nav_row(c, thumb, &b.title, "Browse", target));
             }
         }
+    }
+    if end_idx < total {
+        let rem = total - end_idx;
+        col = col.push(Space::new().height(Length::Fixed(
+            ((rem as f32) * SEARCH_ROW_STRIDE - SEARCH_ROW_GAP).max(0.0),
+        )));
     }
     col.into()
 }
@@ -1018,28 +1144,23 @@ fn generic_nav_row<'a>(
     } else {
         8.0
     };
-    button(
-        row![
-            cover_art_widget(thumb, 44.0, radius, &title_owned, c),
-            Space::new().width(Length::Fixed(12.0)),
-            column![
-                text(title_owned).size(14).color(c.on_surface),
-                text(sub_owned).size(12).color(c.on_surface_variant),
-            ]
-            .spacing(2),
-            Space::new().width(Length::Fill),
-            render_icon(Icon::Forward, 16.0, c.on_surface_variant),
+    let row_body = row![
+        cover_art_widget(thumb, 44.0, radius, &title_owned, c),
+        Space::new().width(Length::Fixed(12.0)),
+        column![
+            text(title_owned).size(14).color(c.on_surface),
+            text(sub_owned).size(12).color(c.on_surface_variant),
         ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([8, 10])
-    .style(filled_btn_or_row(c.clone()))
-    .on_press(Message::Navigate(target))
-    .into()
-}
-
-fn filled_btn_or_row(c: MetroColors) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    let _ = &filled_btn;
-    tonal_btn(c, false, 10.0)
+        .spacing(2),
+        Space::new().width(Length::Fill),
+        render_icon(Icon::Forward, 16.0, c.on_surface_variant),
+    ]
+    .align_y(Alignment::Center);
+    button(row_body)
+        .width(Length::Fill)
+        .height(Length::Fixed(SEARCH_ROW_HEIGHT))
+        .padding([8, 10])
+        .style(list_row_btn(c.clone(), false, 10.0))
+        .on_press(Message::Navigate(target))
+        .into()
 }

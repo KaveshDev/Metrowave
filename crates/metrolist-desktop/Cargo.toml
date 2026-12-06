@@ -28,3 +28,10 @@ image = { workspace = true }
 material-colors = { workspace = true }
 reqwest = { workspace = true }
 urlencoding = { workspace = true }
+notify = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["native-tls", "system-proxy"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { workspace = true, features = ["x11", "wayland", "linux-theme-detection"] }

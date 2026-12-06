@@ -2,15 +2,17 @@ use std::f32::consts::TAU;
 
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Frame, Path, Stroke};
-use iced::widget::{Row, Space, container, image, row, text};
+use iced::widget::{Row, Space, container, image, mouse_area, row, stack, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Point, Radians, Rectangle, Renderer,
-    Size, Theme,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Radians, Rectangle,
+    Renderer, Size, Theme,
 };
 use metrolist_media::{EqualizerProfile, evaluate_eq_response_db};
 use metrolist_settings::SliderStyle;
 
-use crate::theme::MetroColors;
+use crate::icons::{Icon, render_icon};
+use crate::state::Message;
+use crate::theme::{MetroColors, mix_color};
 
 pub fn format_duration_ms(ms: i64) -> String {
     let total_secs = (ms.max(0)) / 1000;
@@ -68,24 +70,12 @@ pub fn cover_art_widget<'a, Message: 'a>(
     colors: &MetroColors,
 ) -> Element<'a, Message> {
     if let Some(h) = handle {
-        container(
-            image(h)
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .content_fit(iced::ContentFit::Cover),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .clip(true)
-        .style(move |_| container::Style {
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: radius.into(),
-            },
-            ..Default::default()
-        })
-        .into()
+        image(h)
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(radius)
+            .into()
     } else {
         let initial: String = fallback_label
             .trim()
@@ -425,14 +415,15 @@ impl<M> canvas::Program<M> for EqCurveCanvas {
 pub struct SpectrumCanvas {
     pub levels: [f32; 18],
     pub bar_color: Color,
+    pub cap_color: Color,
 }
 
 impl<M> canvas::Program<M> for SpectrumCanvas {
-    type State = ();
+    type State = std::sync::Mutex<[f32; 18]>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        peaks_state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -441,16 +432,158 @@ impl<M> canvas::Program<M> for SpectrumCanvas {
         let mut frame = Frame::new(renderer, bounds.size());
         let count = self.levels.len() as f32;
         let slot = bounds.width / count;
-        let bar_w = (slot * 0.68).max(3.0);
+        let bar_w = (slot * 0.64).max(2.5);
+        let mut peaks = peaks_state.lock().expect("spectrum peaks");
         for (i, &lvl) in self.levels.iter().enumerate() {
             let norm = lvl.clamp(0.03, 1.0);
-            let h = bounds.height * norm;
+            if norm >= peaks[i] {
+                peaks[i] = norm;
+            } else {
+                peaks[i] = (peaks[i] - 0.018).max(norm);
+            }
+            let h = (bounds.height * norm).max(2.5);
             let x = i as f32 * slot + (slot - bar_w) * 0.5;
             let y = bounds.height - h;
-            let rect = Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, h), 3.0.into());
-            frame.fill(&rect, self.bar_color);
+            let rect = Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, h), 2.5.into());
+            let tint = mix_color(self.bar_color, self.cap_color, norm * 0.45);
+            frame.fill(&rect, Color { a: 0.88, ..tint });
+
+            let peak_y =
+                (bounds.height - bounds.height * peaks[i] - 2.0).clamp(0.0, bounds.height - 2.5);
+            let cap =
+                Path::rounded_rectangle(Point::new(x, peak_y), Size::new(bar_w, 2.0), 1.0.into());
+            frame.fill(
+                &cap,
+                Color {
+                    a: 0.72,
+                    ..self.cap_color
+                },
+            );
         }
         vec![frame.into_geometry()]
+    }
+}
+
+pub fn spectrum_visualizer_widget<'a, M: 'a>(
+    levels: [f32; 18],
+    width: Length,
+    height: f32,
+    bar_color: Color,
+    cap_color: Color,
+) -> Element<'a, M> {
+    Canvas::new(SpectrumCanvas {
+        levels,
+        bar_color,
+        cap_color,
+    })
+    .width(width)
+    .height(Length::Fixed(height))
+    .into()
+}
+
+pub fn smooth_cubic_out(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Computes the inclusive-exclusive slice range `(start, end)` for virtualized scrolling
+/// given uniform row `stride`, scroll `offset_y`, viewport height, and symmetric overscan rows.
+pub fn virtual_window_range(
+    total: usize,
+    stride: f32,
+    offset_y: f32,
+    viewport_h: f32,
+    overscan: usize,
+) -> (usize, usize) {
+    if total == 0 || stride <= 0.0 {
+        return (0, 0);
+    }
+    let y = offset_y.max(0.0);
+    let h = viewport_h.max(stride);
+    let first = (y / stride).floor() as usize;
+    let visible = (h / stride).ceil() as usize + 1;
+    let start = first.saturating_sub(overscan).min(total);
+    let end = (first + visible + overscan).min(total);
+    (start, end)
+}
+
+/// Zero-reflow hover container: keeps outer padding and 1 px border constant across hover frames
+/// while smoothly blending surface tone, primary border highlight, and optional play-pill badge opacity.
+#[allow(clippy::too_many_arguments)]
+pub fn hover_card<'a>(
+    c: &MetroColors,
+    hover_t: f32,
+    hover_key: String,
+    radius: f32,
+    pad: impl Into<Padding>,
+    content: Element<'a, Message>,
+    on_press: Option<Message>,
+    show_play_badge: bool,
+) -> Element<'a, Message> {
+    let t = smooth_cubic_out(hover_t);
+    let bg = mix_color(
+        c.surface_container_low,
+        c.surface_container_highest,
+        0.72 * t,
+    );
+    let border_col = mix_color(c.outline_variant, c.primary, (0.62 * t).clamp(0.0, 1.0));
+
+    let body: Element<'a, Message> = if show_play_badge && t > 0.02 {
+        let badge_bg = Color {
+            a: 0.92 * t,
+            ..c.primary
+        };
+        let badge_fg = Color {
+            a: t,
+            ..c.on_primary
+        };
+        let badge = container(
+            container(render_icon(Icon::Play, 15.0, badge_fg))
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(badge_bg)),
+                    border: Border {
+                        radius: 15.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .width(Length::Fill)
+        .padding([6, 6])
+        .align_x(Alignment::End)
+        .align_y(Alignment::Start);
+
+        stack![content, badge].into()
+    } else {
+        content
+    };
+
+    let area = mouse_area(
+        container(body)
+            .padding(pad)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    color: border_col,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .on_enter(Message::CardHoverChanged(hover_key.clone(), true))
+    .on_exit(Message::CardHoverChanged(hover_key, false));
+
+    if let Some(msg) = on_press {
+        area.interaction(iced::mouse::Interaction::Pointer)
+            .on_press(msg)
+            .into()
+    } else {
+        area.into()
     }
 }
 
@@ -601,4 +734,27 @@ pub fn equalizer_bars_widget<'a, M: 'a>(
     .width(Length::Fixed(size))
     .height(Length::Fixed(size))
     .into()
+}
+
+#[cfg(test)]
+mod virtual_tests {
+    use super::virtual_window_range;
+
+    #[test]
+    fn computes_bounded_visible_slice_with_overscan() {
+        assert_eq!(virtual_window_range(0, 58.0, 0.0, 600.0, 4), (0, 0));
+        assert_eq!(virtual_window_range(2000, 58.0, 0.0, 580.0, 4), (0, 15));
+        assert_eq!(
+            virtual_window_range(2000, 58.0, 5800.0, 580.0, 4),
+            (96, 115)
+        );
+        assert_eq!(
+            virtual_window_range(120, 58.0, 6800.0, 580.0, 4),
+            (113, 120)
+        );
+        assert_eq!(
+            virtual_window_range(120, 58.0, 10000.0, 580.0, 4),
+            (120, 120)
+        );
+    }
 }

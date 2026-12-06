@@ -5,16 +5,19 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 use metrolist_core::ContentFilterConfig;
 use metrolist_settings::keys::{
-    APPLE_MUSIC_ARTIST_IMAGES, AUTO_BACKUP_ENABLED, AUTO_BACKUP_FREQUENCY, AUTO_INSTALL_UPDATES,
-    BLOCK_AI_SLOP_ARTISTS, CACHE_WHOLE_SONG_WHILE_PLAYING, CAST_ENABLED,
-    DEVICE_CONNECT_EXPERIMENTAL_ENABLED, DEVTOOLS_PLAYBACK_CLIENT, GLOBAL_LYRICS_OFFSET_MS,
-    HIDE_RECENT_SEARCHES, HIDE_SHORT_SONGS, KEEP_PAUSED_ON_SONG_CHANGE, LISTEN_BRAINZ_API_URL,
-    LISTEN_TOGETHER_ENABLED, LYRICS_ACTIVE_BY_REAL_TIMING, LYRICS_OPEN_ROUTER_OAUTH,
-    LYRICS_PROGRESSIVE_BLUR, LYRICS_SHOW_ORIGINAL_LYRICS, LYRICS_YOUTUBE_CAPTIONS_ENABLED,
-    MINIMUM_SONG_DURATION_SECONDS, MUSIC_VIDEO_PLAYBACK_ENABLED, PAUSE_ON_MUTE,
-    PREFER_WORD_SYNCED_LYRICS, RESUME_ON_BLUETOOTH_CONNECT, SEEK_DURATION_SECONDS, SENTRY_ENABLED,
-    SHOW_LYRICS_ON_PLAYER, SHOW_PLAYER_CAST_BUTTON, SHOW_PLAYER_VIDEO_BUTTON,
-    SLIDER_TRACK_THICKNESS_DP, SPONSOR_BLOCK_ENABLED, USE_LEGACY_SHUFFLE,
+    APPLE_MUSIC_ARTIST_IMAGES, AUDIO_OUTPUT_DEVICE, AUTO_BACKUP_ENABLED, AUTO_BACKUP_FREQUENCY,
+    AUTO_INSTALL_UPDATES, BLOCK_AI_SLOP_ARTISTS, CACHE_WHOLE_SONG_WHILE_PLAYING, CAST_ENABLED,
+    DESKTOP_RENDER_BACKEND, DEVICE_CONNECT_EXPERIMENTAL_ENABLED, DEVTOOLS_PLAYBACK_CLIENT,
+    GLOBAL_HOTKEYS_ENABLED, GLOBAL_LYRICS_OFFSET_MS, HIDE_RECENT_SEARCHES, HIDE_SHORT_SONGS,
+    KEEP_PAUSED_ON_SONG_CHANGE, LISTEN_BRAINZ_API_URL, LISTEN_TOGETHER_ENABLED,
+    LYRICS_ACTIVE_BY_REAL_TIMING, LYRICS_OPEN_ROUTER_OAUTH, LYRICS_OVERLAY_CLICK_THROUGH,
+    LYRICS_OVERLAY_FONT_SCALE, LYRICS_OVERLAY_OPACITY, LYRICS_PROGRESSIVE_BLUR,
+    LYRICS_SHOW_ORIGINAL_LYRICS, LYRICS_YOUTUBE_CAPTIONS_ENABLED, MINIMUM_SONG_DURATION_SECONDS,
+    MUSIC_VIDEO_PLAYBACK_ENABLED, PAUSE_ON_MUTE, PREFER_WORD_SYNCED_LYRICS, REDUCE_MOTION,
+    REPLAYGAIN_LOCAL_SCAN_ENABLED, RESUME_ON_BLUETOOTH_CONNECT, SEEK_DURATION_SECONDS,
+    SENTRY_ENABLED, SHOW_LYRICS_ON_PLAYER, SHOW_PLAYER_CAST_BUTTON, SHOW_PLAYER_VIDEO_BUTTON,
+    SHOW_SPECTRUM_VISUALIZER, SLIDER_TRACK_THICKNESS_DP, SPONSOR_BLOCK_ENABLED, USE_LEGACY_SHUFFLE,
+    WATCH_LOCAL_AUDIO_FOLDERS,
 };
 use metrolist_settings::{
     AppLayout, AutoBackupFrequency, BlockedArtist, BlockedSong, DensityScale, LoudnessLevel,
@@ -250,7 +253,14 @@ fn view_appearance<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                 chip_row(
                     c,
                     &[
-                        ("Auto (Windows)", ThemeMode::AUTO),
+                        (
+                            if cfg!(target_os = "windows") {
+                                "Auto (Windows)"
+                            } else {
+                                "Auto (System)"
+                            },
+                            ThemeMode::AUTO,
+                        ),
                         ("Light", ThemeMode::LIGHT),
                         ("Dark", ThemeMode::DARK),
                         ("Pure Black", ThemeMode::PURE_BLACK),
@@ -282,8 +292,18 @@ fn view_appearance<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                 ),
                 bool_row(
                     c,
-                    "Follow Windows Accent Color",
-                    "Sync app seed color with Windows DWM accent colorization",
+                    if cfg!(target_os = "windows") {
+                        "Follow Windows Accent Color"
+                    } else {
+                        "Follow System Accent Color"
+                    },
+                    if cfg!(target_os = "macos") {
+                        "Sync app seed color with macOS accent colorization"
+                    } else if cfg!(target_os = "linux") {
+                        "Sync app seed color with desktop environment accent colorization"
+                    } else {
+                        "Sync app seed color with Windows DWM accent colorization"
+                    },
                     s.material_you_enabled(),
                     Message::SetMaterialYou(!s.material_you_enabled()),
                 ),
@@ -409,6 +429,27 @@ fn view_appearance<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'
                     .size(12)
                     .color(c.on_surface_variant),
                 density_row,
+                bool_row(
+                    c,
+                    "Reduce Motion",
+                    "Snap tab transitions and card hover fades immediately",
+                    s.get_bool(REDUCE_MOTION, false),
+                    Message::SetBoolSetting(REDUCE_MOTION, !s.get_bool(REDUCE_MOTION, false)),
+                ),
+                {
+                    let cur_backend = s.get_string(DESKTOP_RENDER_BACKEND, "tiny-skia");
+                    let is_gpu = cur_backend.eq_ignore_ascii_case("wgpu");
+                    bool_row(
+                        c,
+                        "Hardware GPU Shaders (High RAM Mode, restart to apply)",
+                        "Off (recommended): ~58 MB RAM CPU renderer; On: DirectX/wgpu liquid shaders (~170 MB RAM)",
+                        is_gpu,
+                        Message::SetStringSetting(
+                            DESKTOP_RENDER_BACKEND,
+                            if is_gpu { "tiny-skia".into() } else { "wgpu".into() },
+                        ),
+                    )
+                },
             ]
             .spacing(10)
             .into(),
@@ -481,7 +522,13 @@ fn view_appearance_navigation<'a>(
         section_card(c, "Sidebar Navigation Order & Visibility", nav_col.into()),
         section_card(
             c,
-            "Windows Desktop Chrome & Tray",
+            if cfg!(target_os = "macos") {
+                "macOS Desktop Chrome & Menu Bar"
+            } else if cfg!(target_os = "linux") {
+                "Linux Desktop Chrome & Tray"
+            } else {
+                "Windows Desktop Chrome & Tray"
+            },
             column![
                 bool_row(
                     c,
@@ -571,10 +618,83 @@ fn view_player<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, M
                         .on_press(Message::OpenModal(ModalOverlay::TempoPitch)),
                 ]
                 .spacing(8),
+                bool_row(
+                    c,
+                    "Show Real-Time Audio Spectrum Visualizer",
+                    "Display 18-band FFT meter in player, bottom bar, and miniplayer while active",
+                    s.get_bool(SHOW_SPECTRUM_VISUALIZER, true),
+                    Message::SetBoolSetting(
+                        SHOW_SPECTRUM_VISUALIZER,
+                        !s.get_bool(SHOW_SPECTRUM_VISUALIZER, true),
+                    ),
+                ),
             ]
             .spacing(10)
             .into(),
         ),
+        {
+            let selected = state.selected_audio_device.as_deref().unwrap_or("");
+            let mut dev_row = Row::new().spacing(8);
+            dev_row = dev_row.push(
+                button(text("System Default (WASAPI)").size(12))
+                    .padding([6, 12])
+                    .style(tonal_btn(c.clone(), selected.is_empty(), 14.0))
+                    .on_press(Message::SelectAudioOutputDevice(None)),
+            );
+            for dev in &state.audio_output_devices {
+                let is_sel = selected == dev.name;
+                let suffix = if dev.is_default { " [Default]" } else { "" };
+                let label = format!("{}{suffix}", dev.name);
+                dev_row = dev_row.push(
+                    button(text(label).size(12))
+                        .padding([6, 12])
+                        .style(tonal_btn(c.clone(), is_sel, 14.0))
+                        .on_press(Message::SelectAudioOutputDevice(Some(dev.name.clone()))),
+                );
+            }
+            let _ = s.get_string(AUDIO_OUTPUT_DEVICE, "");
+            section_card(
+                c,
+                "Audio Output Device & Global Hotkeys",
+                column![
+                    row![
+                        text("Selected Output:")
+                            .size(12)
+                            .color(c.on_surface_variant)
+                            .width(Length::Fill),
+                        button(text("Refresh Devices").size(12))
+                            .padding([6, 12])
+                            .style(outlined_btn(c.clone(), false, 12.0))
+                            .on_press(Message::RefreshAudioDevices),
+                    ]
+                    .align_y(Alignment::Center),
+                    dev_row.wrap(),
+                    bool_row(
+                        c,
+                        "Enable Global Windows Hotkeys",
+                        "Control playback from any application or game",
+                        s.get_bool(GLOBAL_HOTKEYS_ENABLED, true),
+                        Message::SetBoolSetting(
+                            GLOBAL_HOTKEYS_ENABLED,
+                            !s.get_bool(GLOBAL_HOTKEYS_ENABLED, true),
+                        ),
+                    ),
+                    button(
+                        row![
+                            render_icon(Icon::Keyboard, 15.0, c.on_secondary_container),
+                            text("Customize Global Hotkeys & Shortcuts").size(12),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 14])
+                    .style(tonal_btn(c.clone(), false, 14.0))
+                    .on_press(Message::OpenModal(ModalOverlay::ShortcutsHelp)),
+                ]
+                .spacing(10)
+                .into(),
+            )
+        },
         section_card(
             c,
             "Crossfade, Silence Skip & SponsorBlock",
@@ -1130,90 +1250,156 @@ fn view_lyrics<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, M
     let s = &state.ctrl.settings;
     let offset_ms = s.get_i32(GLOBAL_LYRICS_OFFSET_MS, 0);
 
-    column![section_card(
-        c,
-        "Synced Lyrics & Timing",
-        column![
-            bool_row(
-                c,
-                "Show Lyrics Overlay in Player",
-                "Enable quick lyrics toggle and synced captions",
-                s.get_bool(SHOW_LYRICS_ON_PLAYER, true),
-                Message::SetBoolSetting(
-                    SHOW_LYRICS_ON_PLAYER,
-                    !s.get_bool(SHOW_LYRICS_ON_PLAYER, true),
+    let opacity = s.get_f32(LYRICS_OVERLAY_OPACITY, 0.84).clamp(0.25, 0.98);
+    let font_scale = s.get_f32(LYRICS_OVERLAY_FONT_SCALE, 1.0).clamp(0.75, 1.75);
+    let click_through = s.get_bool(LYRICS_OVERLAY_CLICK_THROUGH, false);
+
+    column![
+        section_card(
+            c,
+            "Synced Lyrics & Timing",
+            column![
+                bool_row(
+                    c,
+                    "Show Lyrics Overlay in Player",
+                    "Enable quick lyrics toggle and synced captions",
+                    s.get_bool(SHOW_LYRICS_ON_PLAYER, true),
+                    Message::SetBoolSetting(
+                        SHOW_LYRICS_ON_PLAYER,
+                        !s.get_bool(SHOW_LYRICS_ON_PLAYER, true),
+                    ),
                 ),
-            ),
-            bool_row(
-                c,
-                "Prefer Word-Synced (Karaoke) Timing",
-                "Highlight individual syllables when BetterLyrics / KuGou word data exists",
-                s.get_bool(PREFER_WORD_SYNCED_LYRICS, true),
-                Message::SetBoolSetting(
-                    PREFER_WORD_SYNCED_LYRICS,
-                    !s.get_bool(PREFER_WORD_SYNCED_LYRICS, true),
+                bool_row(
+                    c,
+                    "Prefer Word-Synced (Karaoke) Timing",
+                    "Highlight individual syllables when BetterLyrics / KuGou word data exists",
+                    s.get_bool(PREFER_WORD_SYNCED_LYRICS, true),
+                    Message::SetBoolSetting(
+                        PREFER_WORD_SYNCED_LYRICS,
+                        !s.get_bool(PREFER_WORD_SYNCED_LYRICS, true),
+                    ),
                 ),
-            ),
-            bool_row(
-                c,
-                "Follow Real Audio Timing",
-                "Sync line highlighting strictly to audio sample clock",
-                s.get_bool(LYRICS_ACTIVE_BY_REAL_TIMING, true),
-                Message::SetBoolSetting(
-                    LYRICS_ACTIVE_BY_REAL_TIMING,
-                    !s.get_bool(LYRICS_ACTIVE_BY_REAL_TIMING, true),
+                bool_row(
+                    c,
+                    "Follow Real Audio Timing",
+                    "Sync line highlighting strictly to audio sample clock",
+                    s.get_bool(LYRICS_ACTIVE_BY_REAL_TIMING, true),
+                    Message::SetBoolSetting(
+                        LYRICS_ACTIVE_BY_REAL_TIMING,
+                        !s.get_bool(LYRICS_ACTIVE_BY_REAL_TIMING, true),
+                    ),
                 ),
-            ),
-            bool_row(
-                c,
-                "Progressive Blur on Inactive Lines",
-                "Gradually soften distant lyric lines for readability",
-                s.get_bool(LYRICS_PROGRESSIVE_BLUR, true),
-                Message::SetBoolSetting(
-                    LYRICS_PROGRESSIVE_BLUR,
-                    !s.get_bool(LYRICS_PROGRESSIVE_BLUR, true),
+                bool_row(
+                    c,
+                    "Progressive Blur on Inactive Lines",
+                    "Gradually soften distant lyric lines for readability",
+                    s.get_bool(LYRICS_PROGRESSIVE_BLUR, true),
+                    Message::SetBoolSetting(
+                        LYRICS_PROGRESSIVE_BLUR,
+                        !s.get_bool(LYRICS_PROGRESSIVE_BLUR, true),
+                    ),
                 ),
-            ),
-            bool_row(
-                c,
-                "Show Original Lyrics Alongside Translation",
-                "Render original line above translated or romanized text",
-                s.get_bool(LYRICS_SHOW_ORIGINAL_LYRICS, true),
-                Message::SetBoolSetting(
-                    LYRICS_SHOW_ORIGINAL_LYRICS,
-                    !s.get_bool(LYRICS_SHOW_ORIGINAL_LYRICS, true),
+                bool_row(
+                    c,
+                    "Show Original Lyrics Alongside Translation",
+                    "Render original line above translated or romanized text",
+                    s.get_bool(LYRICS_SHOW_ORIGINAL_LYRICS, true),
+                    Message::SetBoolSetting(
+                        LYRICS_SHOW_ORIGINAL_LYRICS,
+                        !s.get_bool(LYRICS_SHOW_ORIGINAL_LYRICS, true),
+                    ),
                 ),
-            ),
-            bool_row(
-                c,
-                "YouTube TimedText Fallback Captions",
-                "Use YouTube subtitle tracks when dedicated lyric providers miss",
-                s.get_bool(LYRICS_YOUTUBE_CAPTIONS_ENABLED, true),
-                Message::SetBoolSetting(
-                    LYRICS_YOUTUBE_CAPTIONS_ENABLED,
-                    !s.get_bool(LYRICS_YOUTUBE_CAPTIONS_ENABLED, true),
+                bool_row(
+                    c,
+                    "YouTube TimedText Fallback Captions",
+                    "Use YouTube subtitle tracks when dedicated lyric providers miss",
+                    s.get_bool(LYRICS_YOUTUBE_CAPTIONS_ENABLED, true),
+                    Message::SetBoolSetting(
+                        LYRICS_YOUTUBE_CAPTIONS_ENABLED,
+                        !s.get_bool(LYRICS_YOUTUBE_CAPTIONS_ENABLED, true),
+                    ),
                 ),
-            ),
-            row![
-                text("Global Lyrics Timing Offset")
-                    .size(12)
-                    .color(c.on_surface)
-                    .width(Length::Fixed(165.0)),
-                slider(-3000..=3000, offset_ms, |v| {
-                    Message::SetI32Setting(GLOBAL_LYRICS_OFFSET_MS, v)
-                })
-                .step(100)
-                .width(Length::Fill),
-                text(format!("{offset_ms:+} ms"))
-                    .size(12)
-                    .color(c.on_surface_variant),
+                row![
+                    text("Global Lyrics Timing Offset")
+                        .size(12)
+                        .color(c.on_surface)
+                        .width(Length::Fixed(165.0)),
+                    slider(-3000..=3000, offset_ms, |v| {
+                        Message::SetI32Setting(GLOBAL_LYRICS_OFFSET_MS, v)
+                    })
+                    .step(100)
+                    .width(Length::Fill),
+                    text(format!("{offset_ms:+} ms"))
+                        .size(12)
+                        .color(c.on_surface_variant),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
             ]
             .spacing(10)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(10)
-        .into(),
-    ),]
+            .into(),
+        ),
+        section_card(
+            c,
+            "Floating Desktop Lyrics Overlay",
+            column![
+                row![
+                    button(
+                        text(if state.lyrics_window.is_some() {
+                            "Close Floating Lyrics Overlay"
+                        } else {
+                            "Open Floating Lyrics Overlay"
+                        })
+                        .size(12)
+                    )
+                    .padding([8, 14])
+                    .style(filled_btn(c.clone(), 14.0))
+                    .on_press(Message::ToggleLyricsOverlay),
+                ],
+                row![
+                    text("Overlay Opacity")
+                        .size(12)
+                        .color(c.on_surface)
+                        .width(Length::Fixed(145.0)),
+                    slider(0.25f32..=0.98f32, opacity, |v| {
+                        Message::SetF32Setting(LYRICS_OVERLAY_OPACITY, v)
+                    })
+                    .step(0.02f32)
+                    .width(Length::Fill),
+                    text(format!("{:.0}%", opacity * 100.0))
+                        .size(12)
+                        .color(c.on_surface_variant),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                row![
+                    text("Lyrics Text Scale")
+                        .size(12)
+                        .color(c.on_surface)
+                        .width(Length::Fixed(145.0)),
+                    slider(0.75f32..=1.75f32, font_scale, |v| {
+                        Message::SetF32Setting(LYRICS_OVERLAY_FONT_SCALE, v)
+                    })
+                    .step(0.05f32)
+                    .width(Length::Fill),
+                    text(format!("{font_scale:.2}x"))
+                        .size(12)
+                        .color(c.on_surface_variant),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                bool_row(
+                    c,
+                    "Click-Through Lock",
+                    "Let mouse clicks pass through the floating lyrics pill to underlying apps",
+                    click_through,
+                    Message::SetLyricsClickThrough(!click_through),
+                ),
+            ]
+            .spacing(10)
+            .into(),
+        ),
+    ]
     .spacing(14)
     .into()
 }
@@ -1301,11 +1487,18 @@ fn view_lyrics_ai<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a
                     .size(12)
                     .color(c.on_surface)
                     .width(Length::Fixed(130.0)),
-                text_input("DeepL or LLM API key (stored in Windows DPAPI)", &api_key)
-                    .secure(true)
-                    .on_input(|v| Message::SetStringSetting("lyricsAiApiKey", v))
-                    .style(search_input_style(c.clone()))
-                    .padding([6, 10]),
+                text_input(
+                    if cfg!(target_os = "windows") {
+                        "DeepL or LLM API key (stored in Windows DPAPI)"
+                    } else {
+                        "DeepL or LLM API key (stored encrypted)"
+                    },
+                    &api_key,
+                )
+                .secure(true)
+                .on_input(|v| Message::SetStringSetting("lyricsAiApiKey", v))
+                .style(search_input_style(c.clone()))
+                .padding([6, 10]),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -1542,6 +1735,67 @@ fn view_storage<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, 
             .spacing(12)
             .into(),
         ),
+        section_card(c, "Local Music Folder Watcher & ReplayGain", {
+            let mut rows = Column::new().spacing(8);
+            rows = rows.push(bool_row(
+                c,
+                "Watch Configured Music Folders",
+                "Automatically detect newly added or changed local audio files",
+                s.get_bool(WATCH_LOCAL_AUDIO_FOLDERS, true),
+                Message::SetBoolSetting(
+                    WATCH_LOCAL_AUDIO_FOLDERS,
+                    !s.get_bool(WATCH_LOCAL_AUDIO_FOLDERS, true),
+                ),
+            ));
+            rows = rows.push(bool_row(
+                c,
+                "Background ReplayGain / Loudness Scan",
+                "Analyze local track tags and LUFS loudness so Audio Normalization balances volume",
+                s.get_bool(REPLAYGAIN_LOCAL_SCAN_ENABLED, true),
+                Message::SetBoolSetting(
+                    REPLAYGAIN_LOCAL_SCAN_ENABLED,
+                    !s.get_bool(REPLAYGAIN_LOCAL_SCAN_ENABLED, true),
+                ),
+            ));
+            if state.local_watched_folders.is_empty() {
+                rows = rows.push(
+                    text("No watched folders yet. Add a folder to keep your local library synced.")
+                        .size(12)
+                        .color(c.on_surface_variant),
+                );
+            } else {
+                for folder in &state.local_watched_folders {
+                    rows = rows.push(
+                        row![
+                            text(folder.to_string_lossy().to_string())
+                                .size(12)
+                                .color(c.on_surface)
+                                .width(Length::Fill),
+                            button(text("Remove").size(11))
+                                .padding([4, 10])
+                                .style(danger_btn(c.clone(), 10.0))
+                                .on_press(Message::RemoveLocalWatchFolder(folder.clone())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+                }
+            }
+            rows = rows.push(
+                row![
+                    button(text("Add Watched Folder").size(12))
+                        .padding([7, 14])
+                        .style(tonal_btn(c.clone(), false, 14.0))
+                        .on_press(Message::AddLocalWatchFolder),
+                    button(text("Scan ReplayGain Now").size(12))
+                        .padding([7, 14])
+                        .style(outlined_btn(c.clone(), false, 14.0))
+                        .on_press(Message::RunReplayGainScanNow),
+                ]
+                .spacing(8),
+            );
+            rows.into()
+        },),
         section_card(
             c,
             "Profile & Media Directories",
@@ -1756,10 +2010,19 @@ fn view_integrations<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element
             .size(13)
             .color(c.on_surface_variant)
             .width(Length::Fill),
-            button(text("Sign in via WebView2").size(12))
-                .padding([8, 16])
-                .style(filled_btn(c.clone(), 16.0))
-                .on_press(Message::OpenWebLogin(WebLoginTarget::YouTubeMusic)),
+            button(
+                text(if cfg!(target_os = "macos") {
+                    "Sign in via WKWebView"
+                } else if cfg!(target_os = "linux") {
+                    "Sign in via WebKitGTK"
+                } else {
+                    "Sign in via WebView2"
+                })
+                .size(12),
+            )
+            .padding([8, 16])
+            .style(filled_btn(c.clone(), 16.0))
+            .on_press(Message::OpenWebLogin(WebLoginTarget::YouTubeMusic)),
         ]
         .align_y(Alignment::Center)
         .into()
@@ -1837,10 +2100,20 @@ fn view_integrations<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-                button(text("Flush Offline Scrobble Queue").size(12))
-                    .padding([7, 12])
-                    .style(tonal_btn(c.clone(), false, 12.0))
-                    .on_press(Message::FlushPendingScrobbles),
+                row![
+                    button(text("Flush Offline Scrobble Queue").size(12))
+                        .padding([7, 12])
+                        .style(tonal_btn(c.clone(), false, 12.0))
+                        .on_press(Message::FlushPendingScrobbles),
+                    text(format!(
+                        "{} queued · {}",
+                        state.pending_scrobble_count, state.last_scrobble_status
+                    ))
+                    .size(12)
+                    .color(c.on_surface_variant),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
             ]
             .spacing(10)
             .into(),
@@ -1864,6 +2137,10 @@ fn view_integrations<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element
                         .padding([7, 14])
                         .style(tonal_btn(c.clone(), false, 12.0))
                         .on_press(Message::DiscordAuthorize),
+                    button(text("Reconnect Presence").size(12))
+                        .padding([7, 14])
+                        .style(tonal_btn(c.clone(), false, 12.0))
+                        .on_press(Message::ReconnectDiscordPresence),
                     button(text("Test Local IPC Pipe").size(12))
                         .padding([7, 14])
                         .style(outlined_btn(c.clone(), false, 12.0))
@@ -1934,31 +2211,64 @@ fn view_updates<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, 
         None => format!("Running Metrowave v{}", env!("CARGO_PKG_VERSION")),
     };
 
-    column![section_card(
+    let mut col = Column::new().spacing(12);
+    col = col.push(text(release_info).size(13).color(c.on_surface));
+    if let Some(ref rel) = state.latest_release {
+        if let Some(ref body) = rel.body
+            && !body.trim().is_empty()
+        {
+            let snippet = body.lines().take(6).collect::<Vec<_>>().join("\n");
+            col = col.push(text(snippet).size(12).color(c.on_surface_variant));
+        }
+        if let Some(asset) = rel.preferred_windows_asset() {
+            let mb = (asset.size as f64 / (1024.0 * 1024.0)).max(0.1);
+            col = col.push(
+                row![
+                    button(
+                        text(if state.update_downloading {
+                            "Downloading Installer..."
+                        } else {
+                            "Download & Install Update"
+                        })
+                        .size(12)
+                    )
+                    .padding([8, 16])
+                    .style(filled_btn(c.clone(), 16.0))
+                    .on_press_maybe(
+                        (!state.update_downloading).then_some(Message::DownloadAndInstallUpdate)
+                    ),
+                    text(format!("{} ({mb:.1} MB)", asset.name))
+                        .size(12)
+                        .color(c.on_surface_variant),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+    if let Some(ref st) = state.update_download_status {
+        col = col.push(text(st).size(12).color(c.primary));
+    }
+    col = col.push(
+        button(text("Check GitHub Releases Now").size(12))
+            .padding([8, 16])
+            .style(tonal_btn(c.clone(), false, 16.0))
+            .on_press(Message::CheckUpdates),
+    );
+    col = col.push(bool_row(
         c,
-        "Application Updates",
-        column![
-            text(release_info).size(13).color(c.on_surface),
-            button(text("Check GitHub Releases Now").size(12))
-                .padding([8, 16])
-                .style(filled_btn(c.clone(), 16.0))
-                .on_press(Message::CheckUpdates),
-            bool_row(
-                c,
-                "Automatically Check & Stage Updates",
-                "Check releases quietly after startup",
-                s.get_bool(AUTO_INSTALL_UPDATES, false),
-                Message::SetBoolSetting(
-                    AUTO_INSTALL_UPDATES,
-                    !s.get_bool(AUTO_INSTALL_UPDATES, false),
-                ),
-            ),
-        ]
-        .spacing(12)
-        .into(),
-    ),]
-    .spacing(14)
-    .into()
+        "Automatically Check & Stage Updates",
+        "Check releases quietly after startup",
+        s.get_bool(AUTO_INSTALL_UPDATES, false),
+        Message::SetBoolSetting(
+            AUTO_INSTALL_UPDATES,
+            !s.get_bool(AUTO_INSTALL_UPDATES, false),
+        ),
+    ));
+
+    column![section_card(c, "Application Updates", col.into()),]
+        .spacing(14)
+        .into()
 }
 
 fn view_devtools<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -2029,7 +2339,13 @@ fn view_about<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Me
                         text(format!("Metrowave v{}", env!("CARGO_PKG_VERSION")))
                             .size(16)
                             .color(c.on_surface),
-                        text("Pure-Rust Windows Desktop Client by Kavesh")
+                        text(if cfg!(target_os = "macos") {
+                            "Pure-Rust macOS Desktop Client by Kavesh"
+                        } else if cfg!(target_os = "linux") {
+                            "Pure-Rust Linux Desktop Client by Kavesh"
+                        } else {
+                            "Pure-Rust Windows Desktop Client by Kavesh"
+                        })
                             .size(12)
                             .color(c.on_surface_variant),
                     ]
@@ -2037,7 +2353,13 @@ fn view_about<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Me
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                text("Native Windows desktop client powered by iced + wgpu GPU shaders, Symphonia pure-Rust audio decoding, RBJ parametric equalizer + AutoEq, WASAPI output, Windows SMTC & Tray integration, and 1:1 SQLite v68 library parity.")
+                text(if cfg!(target_os = "macos") {
+                    "Native macOS desktop client powered by iced + wgpu Metal shaders, Symphonia pure-Rust audio decoding, RBJ parametric equalizer + AutoEq, CoreAudio output, Now Playing & Menu Bar integration, and 1:1 SQLite v68 library parity."
+                } else if cfg!(target_os = "linux") {
+                    "Native Linux desktop client powered by iced + wgpu GPU shaders, Symphonia pure-Rust audio decoding, RBJ parametric equalizer + AutoEq, ALSA/PulseAudio/PipeWire output, MPRIS2 & Tray integration, and 1:1 SQLite v68 library parity."
+                } else {
+                    "Native Windows desktop client powered by iced + wgpu GPU shaders, Symphonia pure-Rust audio decoding, RBJ parametric equalizer + AutoEq, WASAPI output, Windows SMTC & Tray integration, and 1:1 SQLite v68 library parity."
+                })
                     .size(13)
                     .color(c.on_surface_variant),
                 text(format!("Active profile: {}", state.ctrl.paths.data_dir.display()))

@@ -16,13 +16,13 @@ use crate::state::{
     browse_cache_key,
 };
 use crate::theme::{
-    MetroColors, danger_btn, filled_btn, ghost_btn, outlined_card_style, subtle_row_btn,
-    surface_container_style, thin_scrollable_style, tonal_btn,
+    MetroColors, danger_btn, filled_btn, ghost_btn, list_row_btn, surface_container_style,
+    thin_scrollable_style, tonal_btn,
 };
 use crate::views::home_explore::{view_home_section, view_search_items_list, view_yt_item_card};
 use crate::widgets::{
-    cover_art_widget, ellipsize, equalizer_bars_widget, format_duration_secs,
-    loading_indicator_row, loading_spinner,
+    cover_art_widget, ellipsize, equalizer_bars_widget, format_duration_secs, hover_card,
+    loading_indicator_row, loading_spinner, virtual_window_range,
 };
 
 pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -123,68 +123,68 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
         ];
         let mut auto_row = Row::new().spacing(12);
         for (kind, title, h) in autos {
-            auto_row = auto_row.push(
+            let hkey = format!("lib:auto:{title}");
+            let h_prog = state.hover_progress(&hkey);
+            let card_body: Element<'a, Message> = column![
                 container(
-                    mouse_area(
-                        column![
-                            container(
-                                image(h)
-                                    .width(Length::Fixed(128.0))
-                                    .height(Length::Fixed(128.0))
-                                    .content_fit(iced::ContentFit::Cover),
-                            )
-                            .width(Length::Fixed(128.0))
-                            .height(Length::Fixed(128.0))
-                            .clip(true)
-                            .style(surface_container_style(c.surface_container_high, 12.0)),
-                            container(
-                                text(title)
-                                    .size(13)
-                                    .wrapping(text::Wrapping::None)
-                                    .color(c.on_surface),
-                            )
-                            .width(Length::Fixed(128.0))
-                            .clip(true),
-                        ]
-                        .spacing(6),
-                    )
-                    .on_press(Message::Navigate(NavDestination::AutoPlaylist(kind))),
-                )
-                .padding(8)
-                .style(outlined_card_style(
-                    c.surface_container_low,
-                    c.outline_variant,
-                    14.0,
-                )),
-            );
-        }
-        auto_row = auto_row.push(
-            container(
-                mouse_area(
-                    column![
-                        container(
-                            image(assets::cover_podcasts_handle())
-                                .width(Length::Fixed(128.0))
-                                .height(Length::Fixed(128.0))
-                                .content_fit(iced::ContentFit::Cover),
-                        )
+                    image(h)
                         .width(Length::Fixed(128.0))
                         .height(Length::Fixed(128.0))
-                        .clip(true)
-                        .style(surface_container_style(c.surface_container_high, 12.0)),
-                        text("Podcasts").size(13).color(c.on_surface),
-                    ]
-                    .spacing(6),
+                        .content_fit(iced::ContentFit::Cover),
                 )
-                .on_press(Message::SelectLibraryTab(LibraryTab::Podcasts)),
-            )
-            .padding(8)
-            .style(outlined_card_style(
-                c.surface_container_low,
-                c.outline_variant,
+                .width(Length::Fixed(128.0))
+                .height(Length::Fixed(128.0))
+                .clip(true)
+                .style(surface_container_style(c.surface_container_high, 12.0)),
+                container(
+                    text(title)
+                        .size(13)
+                        .wrapping(text::Wrapping::None)
+                        .color(c.on_surface),
+                )
+                .width(Length::Fixed(128.0))
+                .clip(true),
+            ]
+            .spacing(6)
+            .into();
+            auto_row = auto_row.push(hover_card(
+                c,
+                h_prog,
+                hkey,
                 14.0,
-            )),
-        );
+                8,
+                card_body,
+                Some(Message::Navigate(NavDestination::AutoPlaylist(kind))),
+                true,
+            ));
+        }
+        let pod_key = "lib:auto:podcasts".to_string();
+        let pod_prog = state.hover_progress(&pod_key);
+        let pod_body: Element<'a, Message> = column![
+            container(
+                image(assets::cover_podcasts_handle())
+                    .width(Length::Fixed(128.0))
+                    .height(Length::Fixed(128.0))
+                    .content_fit(iced::ContentFit::Cover),
+            )
+            .width(Length::Fixed(128.0))
+            .height(Length::Fixed(128.0))
+            .clip(true)
+            .style(surface_container_style(c.surface_container_high, 12.0)),
+            text("Podcasts").size(13).color(c.on_surface),
+        ]
+        .spacing(6)
+        .into();
+        auto_row = auto_row.push(hover_card(
+            c,
+            pod_prog,
+            pod_key,
+            14.0,
+            8,
+            pod_body,
+            Some(Message::SelectLibraryTab(LibraryTab::Podcasts)),
+            true,
+        ));
         col = col.push(text("Smart Collections").size(16).color(c.on_surface));
         col = col.push(
             scrollable(auto_row)
@@ -216,41 +216,48 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
                 NavDestination::LocalPlaylist(pl.playlist.id.clone())
             };
             let id_del = pl.playlist.id.clone();
-            col = col.push(
-                container(
+            let pl_key = format!("lib:pl:{}", pl.playlist.id);
+            let pl_row: Element<'a, Message> = row![
+                mouse_area(
                     row![
-                        mouse_area(
-                            row![
-                                cover_art_widget(thumb, 48.0, 10.0, &pl.playlist.name, c),
-                                Space::new().width(Length::Fixed(12.0)),
-                                column![
-                                    text(&pl.playlist.name).size(14).color(c.on_surface),
-                                    text(format!("{} songs", pl.song_count))
-                                        .size(12)
-                                        .color(c.on_surface_variant),
-                                ]
-                                .spacing(2),
-                            ]
-                            .align_y(Alignment::Center)
-                            .width(Length::Fill),
-                        )
-                        .on_press(Message::Navigate(target)),
-                        if pl.playlist.is_editable {
-                            Element::from(
-                                button(render_icon(Icon::Delete, 16.0, c.on_surface_variant))
-                                    .padding(6)
-                                    .style(danger_btn(c.clone(), 8.0))
-                                    .on_press(Message::DeleteLocalPlaylist(id_del)),
-                            )
-                        } else {
-                            Space::new().into()
-                        },
+                        cover_art_widget(thumb, 48.0, 10.0, &pl.playlist.name, c),
+                        Space::new().width(Length::Fixed(12.0)),
+                        column![
+                            text(&pl.playlist.name).size(14).color(c.on_surface),
+                            text(format!("{} songs", pl.song_count))
+                                .size(12)
+                                .color(c.on_surface_variant),
+                        ]
+                        .spacing(2),
                     ]
                     .align_y(Alignment::Center)
-                    .padding([8, 12]),
+                    .width(Length::Fill),
                 )
-                .style(surface_container_style(c.surface_container_low, 12.0)),
-            );
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::Navigate(target)),
+                if pl.playlist.is_editable {
+                    Element::from(
+                        button(render_icon(Icon::Delete, 16.0, c.on_surface_variant))
+                            .padding(6)
+                            .style(danger_btn(c.clone(), 8.0))
+                            .on_press(Message::DeleteLocalPlaylist(id_del)),
+                    )
+                } else {
+                    Space::new().into()
+                },
+            ]
+            .align_y(Alignment::Center)
+            .into();
+            col = col.push(hover_card(
+                c,
+                state.hover_progress(&pl_key),
+                pl_key,
+                12.0,
+                [8, 12],
+                pl_row,
+                None,
+                false,
+            ));
         }
     }
 
@@ -444,12 +451,26 @@ pub fn view_library<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<
                 ]
                 .align_y(Alignment::Center),
             );
-            col = col.push(song_rows_list(state, c, songs, "Library Songs", true));
+            col = col.push(song_rows_list_virtualized(
+                state,
+                c,
+                songs,
+                "Library Songs",
+                true,
+                "library:main",
+                280.0,
+            ));
         }
     }
 
+    let scroll_key = "library:main".to_string();
     scrollable(col)
         .height(Length::Fill)
+        .on_scroll(move |vp| Message::ScrollChanged {
+            key: scroll_key.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .style(thin_scrollable_style(c.clone()))
         .into()
 }
@@ -506,12 +527,15 @@ pub fn view_album_detail<'a>(
             songs.clone(),
             Some(album_id.to_string()),
         ));
-        col = col.push(song_rows_list(
+        let scroll_key = format!("album:{album_id}");
+        col = col.push(song_rows_list_virtualized(
             state,
             c,
             songs.clone(),
             display_title,
             false,
+            &scroll_key,
+            180.0,
         ));
     } else {
         col = col.push(loading_indicator_row(
@@ -521,8 +545,14 @@ pub fn view_album_detail<'a>(
         ));
     }
 
+    let sk = format!("album:{album_id}");
     scrollable(col)
         .height(Length::Fill)
+        .on_scroll(move |vp| Message::ScrollChanged {
+            key: sk.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .style(thin_scrollable_style(c.clone()))
         .into()
 }
@@ -647,7 +677,16 @@ pub fn view_playlist_detail<'a>(
             songs.clone(),
             Some(playlist_id.to_string()),
         ));
-        col = col.push(song_rows_list(state, c, songs, display_title, true));
+        let scroll_key = format!("playlist:{playlist_id}");
+        col = col.push(song_rows_list_virtualized(
+            state,
+            c,
+            songs,
+            display_title,
+            true,
+            &scroll_key,
+            180.0,
+        ));
     } else {
         col = col.push(loading_indicator_row(
             c,
@@ -656,8 +695,14 @@ pub fn view_playlist_detail<'a>(
         ));
     }
 
+    let sk = format!("playlist:{playlist_id}");
     scrollable(col)
         .height(Length::Fill)
+        .on_scroll(move |vp| Message::ScrollChanged {
+            key: sk.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .style(thin_scrollable_style(c.clone()))
         .into()
 }
@@ -858,12 +903,26 @@ pub fn view_auto_playlist<'a>(
 
     let thumb = Some(cover_handle);
     let sub = format!("{} tracks", songs.len());
+    let scroll_key = format!("auto:{kind:?}");
     let mut col = Column::new().spacing(14).padding([4, 8]);
     col = col.push(detail_header(c, thumb, title, &sub, songs.clone(), None));
-    col = col.push(song_rows_list(state, c, songs, title, true));
+    col = col.push(song_rows_list_virtualized(
+        state,
+        c,
+        songs,
+        title,
+        true,
+        &scroll_key,
+        180.0,
+    ));
 
     scrollable(col)
         .height(Length::Fill)
+        .on_scroll(move |vp| Message::ScrollChanged {
+            key: scroll_key.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .style(thin_scrollable_style(c.clone()))
         .into()
 }
@@ -889,6 +948,7 @@ pub fn view_local_playlist<'a>(
         .collect();
 
     let sub = format!("{} songs", songs.len());
+    let scroll_key = format!("local_pl:{playlist_id}");
     let mut col = Column::new().spacing(14).padding([4, 8]);
     col = col.push(detail_header(
         c,
@@ -898,10 +958,23 @@ pub fn view_local_playlist<'a>(
         songs.clone(),
         Some(playlist_id.to_string()),
     ));
-    col = col.push(song_rows_list(state, c, songs, pl_title, true));
+    col = col.push(song_rows_list_virtualized(
+        state,
+        c,
+        songs,
+        pl_title,
+        true,
+        &scroll_key,
+        180.0,
+    ));
 
     scrollable(col)
         .height(Length::Fill)
+        .on_scroll(move |vp| Message::ScrollChanged {
+            key: scroll_key.clone(),
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .style(thin_scrollable_style(c.clone()))
         .into()
 }
@@ -967,15 +1040,30 @@ fn detail_header<'a>(
     .into()
 }
 
-pub fn song_rows_list<'a>(
+pub fn song_rows_list_virtualized<'a>(
     state: &'a DesktopAppState,
     c: &MetroColors,
     songs: Vec<SongItem>,
     source_title: &str,
     show_cover: bool,
+    scroll_key: &str,
+    header_offset_px: f32,
 ) -> Element<'a, Message> {
-    let mut list = Column::new().spacing(6);
-    for (idx, s) in songs.iter().enumerate() {
+    const ROW_HEIGHT: f32 = 54.0;
+    const ROW_GAP: f32 = 6.0;
+    const ROW_STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
+    let total = songs.len();
+    let rel_scroll = (state.scroll_offset_for(scroll_key) - header_offset_px).max(0.0);
+    let (start_idx, end_idx) =
+        virtual_window_range(total, ROW_STRIDE, rel_scroll, state.main_viewport_height, 6);
+
+    let mut list = Column::new().spacing(ROW_GAP);
+    if start_idx > 0 {
+        list = list
+            .push(Space::new().height(Length::Fixed((start_idx as f32) * ROW_STRIDE - ROW_GAP)));
+    }
+
+    for (idx, s) in songs.iter().enumerate().take(end_idx).skip(start_idx) {
         let thumb = state.cover_for_song(s);
         let artists = s
             .custom_artist
@@ -1061,22 +1149,11 @@ pub fn song_rows_list<'a>(
             play_row = play_row.push(text(dur).size(12).color(c.on_surface_variant));
         }
 
-        let clickable = button(play_row)
-            .padding([6, 8])
-            .width(Length::Fill)
-            .style(ghost_btn(c.clone(), 8.0))
-            .on_press(Message::PlaySongList {
-                songs: songs_clone,
-                start_index: idx,
-                source_title: Some(src_owned),
-                playlist_id: None,
-            });
-
         list = list.push(
-            container(
+            button(
                 row![
                     lead_indicator,
-                    clickable,
+                    container(play_row).width(Length::Fill).padding([6, 8]),
                     button(render_icon(Icon::Queue, 16.0, c.on_surface_variant))
                         .padding(6)
                         .style(ghost_btn(c.clone(), 8.0))
@@ -1122,11 +1199,26 @@ pub fn song_rows_list<'a>(
                         .on_press(Message::OpenMetadataEditor(s_clone)),
                 ]
                 .spacing(4)
-                .align_y(Alignment::Center)
-                .padding([4, 10]),
+                .align_y(Alignment::Center),
             )
-            .style(subtle_row_btn(c.clone(), is_current, 12.0)),
+            .width(Length::Fill)
+            .height(Length::Fixed(54.0))
+            .padding([4, 10])
+            .style(list_row_btn(c.clone(), is_current, 12.0))
+            .on_press(Message::PlaySongList {
+                songs: songs_clone,
+                start_index: idx,
+                source_title: Some(src_owned),
+                playlist_id: None,
+            }),
         );
+    }
+
+    if end_idx < total {
+        let rem = total - end_idx;
+        list = list.push(Space::new().height(Length::Fixed(
+            ((rem as f32) * ROW_STRIDE - ROW_GAP).max(0.0),
+        )));
     }
     list.into()
 }

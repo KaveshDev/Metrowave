@@ -8,7 +8,7 @@ pub mod sponsorblock;
 pub mod stream_source;
 pub mod webm_opus;
 
-pub use decoder::AudioDecoder;
+pub use decoder::{AudioDecoder, parse_replaygain_db, scan_local_loudness_db};
 pub use dsp::{
     AudioResampler, AudioSpectrumMeter, AutoEqEntry, EqualizerConfiguration, EqualizerPreset,
     EqualizerProfile, FilterType, InstantSilenceDetector, MAX_AUDIO_BOOST_DB,
@@ -23,8 +23,8 @@ pub use dsp::{
 pub use error::{MediaError, Result};
 pub use ffmpeg::{FfmpegRunner, FfmpegVideoPipe};
 pub use player::{
-    MediaInput, MusicPlayer, PlaybackTelemetry, TrackLoadSpec, capture_pcm16_16khz,
-    is_local_audio_file,
+    AudioOutputDeviceInfo, MediaInput, MusicPlayer, PlaybackTelemetry, TrackLoadSpec,
+    capture_pcm16_16khz, is_local_audio_file,
 };
 pub use shazam::{
     RecognitionResult, ShazamRecognitionClient, java_string_hash_code, parse_shazam_response,

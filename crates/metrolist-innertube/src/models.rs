@@ -49,13 +49,22 @@ impl YouTubeLocale {
 }
 
 fn split_bcp47_tag(tag: &str) -> (Option<String>, Option<String>) {
-    let parts: Vec<&str> = tag.split(['-', '_']).filter(|s| !s.is_empty()).collect();
-    let lang = parts.first().map(|s| s.to_ascii_lowercase());
+    let base = tag.split(['.', '@']).next().unwrap_or("");
+    let parts: Vec<&str> = base.split(['-', '_']).filter(|s| !s.is_empty()).collect();
+    let raw_lang = parts.first().map(|s| s.to_ascii_lowercase());
+    let lang = raw_lang.filter(|l| {
+        !matches!(l.as_str(), "c" | "posix" | "und")
+            && (2..=3).contains(&l.len())
+            && l.chars().all(|c| c.is_ascii_alphabetic())
+    });
     let region = parts
         .iter()
         .skip(1)
         .find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
         .map(|s| s.to_ascii_uppercase());
+    if lang.is_none() && region.is_none() {
+        return (Some("en".to_string()), Some("US".to_string()));
+    }
     (lang, region)
 }
 

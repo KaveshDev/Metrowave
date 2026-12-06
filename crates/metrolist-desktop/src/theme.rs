@@ -406,29 +406,42 @@ pub fn expressive_play_btn(
     }
 }
 
-pub fn subtle_row_btn(
+pub fn list_row_btn(
     c: MetroColors,
     active: bool,
     radius: f32,
-) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let base = if active {
-            c.surface_container_high
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let base_bg = if active {
+            mix_color(c.surface_container_low, c.secondary_container, 0.45)
         } else {
             c.surface_container_low
         };
-        container::Style {
-            background: Some(Background::Color(base)),
+        let base_border = if active {
+            Color {
+                a: 0.55,
+                ..c.primary
+            }
+        } else {
+            c.outline_variant
+        };
+        let (bg, border_col) = match status {
+            button::Status::Hovered => (
+                mix_color(base_bg, c.surface_container_highest, 0.72),
+                mix_color(base_border, c.primary, 0.62),
+            ),
+            button::Status::Pressed => (
+                mix_color(base_bg, c.surface_container_highest, 0.90),
+                c.primary,
+            ),
+            _ => (base_bg, base_border),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: c.on_surface,
             border: Border {
-                color: if active {
-                    Color {
-                        a: 0.35,
-                        ..c.primary
-                    }
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: if active { 1.0 } else { 0.0 },
+                color: border_col,
+                width: 1.0,
                 radius: radius.into(),
             },
             ..Default::default()

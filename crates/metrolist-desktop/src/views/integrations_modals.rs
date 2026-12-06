@@ -6,7 +6,8 @@ use iced::{Alignment, Background, Border, Element, Length};
 use metrolist_innertube::models::{ArtistTiny, SongItem};
 use metrolist_integrations::cast::CastProtocol;
 use metrolist_media::dsp::EqualizerPreset;
-use metrolist_settings::keys::VARISPEED;
+use metrolist_settings::keys::{GLOBAL_HOTKEYS_ENABLED, VARISPEED};
+use metrolist_win::hotkeys::GlobalHotkeyAction;
 use metrolist_win::webview::WebLoginTarget;
 
 use crate::icons::{Icon, render_icon};
@@ -123,6 +124,7 @@ pub fn view_equalizer_modal<'a>(
         Canvas::new(SpectrumCanvas {
             levels: state.telemetry.spectrum_levels,
             bar_color: c.tertiary,
+            cap_color: c.primary,
         })
         .width(Length::Fill)
         .height(Length::Fixed(52.0)),
@@ -650,10 +652,80 @@ pub fn view_cast_picker_modal<'a>(
 }
 
 pub fn view_shortcuts_modal<'a>(
-    _state: &'a DesktopAppState,
+    state: &'a DesktopAppState,
     c: &MetroColors,
 ) -> Element<'a, Message> {
-    let mut rows = Column::new().spacing(6);
+    let mut rows = Column::new().spacing(8);
+
+    let gh_enabled = state.ctrl.settings.get_bool(GLOBAL_HOTKEYS_ENABLED, true);
+    rows = rows.push(
+        row![
+            text("Global Windows Hotkeys").size(14).color(c.primary),
+            Space::new().width(Length::Fill),
+            button(text(if gh_enabled { "Enabled" } else { "Disabled" }).size(11))
+                .padding([4, 10])
+                .style(tonal_btn(c.clone(), gh_enabled, 10.0))
+                .on_press(Message::SetBoolSetting(GLOBAL_HOTKEYS_ENABLED, !gh_enabled)),
+            button(text("Reset Defaults").size(11))
+                .padding([4, 10])
+                .style(outlined_btn(c.clone(), false, 10.0))
+                .on_press(Message::ResetDefaultHotkeys),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+    if !state.hotkey_conflicts.is_empty() {
+        rows = rows.push(
+            text(format!(
+                "Hotkey conflict(s) in OS: {}",
+                state.hotkey_conflicts.join(", ")
+            ))
+            .size(11)
+            .color(c.error),
+        );
+    }
+
+    for &action in GlobalHotkeyAction::ALL {
+        let recording = state.recording_hotkey_for == Some(action);
+        let binding = state
+            .global_hotkeys
+            .get(&action)
+            .map(String::as_str)
+            .unwrap_or(action.default_shortcut());
+        rows = rows.push(
+            row![
+                text("Global")
+                    .size(11)
+                    .color(c.primary)
+                    .width(Length::Fixed(72.0)),
+                text(action.label())
+                    .size(13)
+                    .color(c.on_surface)
+                    .width(Length::Fill),
+                button(
+                    text(if recording {
+                        "Press combo (Esc cancels)..."
+                    } else {
+                        binding
+                    })
+                    .size(11)
+                )
+                .padding([4, 10])
+                .style(tonal_btn(c.clone(), recording, 8.0))
+                .on_press(if recording {
+                    Message::CancelRecordHotkey
+                } else {
+                    Message::BeginRecordHotkey(action)
+                }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    rows = rows.push(Space::new().height(Length::Fixed(8.0)));
+    rows = rows.push(text("In-App Keyboard Shortcuts").size(14).color(c.primary));
+
     for entry in SHORTCUT_CATALOG {
         let mc = c.clone();
         rows = rows.push(
@@ -661,7 +733,7 @@ pub fn view_shortcuts_modal<'a>(
                 text(entry.category)
                     .size(11)
                     .color(c.primary)
-                    .width(Length::Fixed(90.0)),
+                    .width(Length::Fixed(72.0)),
                 text(entry.label)
                     .size(13)
                     .color(c.on_surface)
@@ -684,9 +756,9 @@ pub fn view_shortcuts_modal<'a>(
     }
 
     let body = scrollable(rows)
-        .height(Length::Fixed(420.0))
+        .height(Length::Fixed(460.0))
         .style(thin_scrollable_style(c.clone()));
-    modal_shell(c, "Keyboard Shortcuts", 540.0, body.into())
+    modal_shell(c, "Shortcuts & Global Hotkeys", 580.0, body.into())
 }
 
 pub fn view_logs_modal<'a>(state: &'a DesktopAppState, c: &MetroColors) -> Element<'a, Message> {
@@ -787,7 +859,13 @@ pub fn view_onboarding_modal<'a>(
     c: &MetroColors,
 ) -> Element<'a, Message> {
     let body = column![
-        text("Welcome to Metrowave for Windows")
+        text(if cfg!(target_os = "macos") {
+            "Welcome to Metrowave for macOS"
+        } else if cfg!(target_os = "linux") {
+            "Welcome to Metrowave for Linux"
+        } else {
+            "Welcome to Metrowave for Windows"
+        })
             .size(16)
             .color(c.on_surface),
         text("Stream music from YouTube Music, organize local audio folders, customize dynamic Material You themes, and tune playback with the 12-band parametric equalizer.")
