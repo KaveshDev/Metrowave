@@ -18,7 +18,7 @@ pub enum CoreError {
     Integrations(#[from] metrolist_integrations::IntegrationsError),
     #[error("Platform error: {0}")]
     Win(#[from] metrolist_win::WinError),
-    #[error("HTTP error: {0}")]
+    #[error("HTTP error: {}", metrolist_innertube::format_reqwest_error(.0))]
     Http(#[from] reqwest::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

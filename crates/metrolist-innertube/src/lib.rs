@@ -8,11 +8,14 @@ pub mod po_token;
 pub mod repository;
 pub mod sabr;
 
+#[cfg(target_os = "android")]
+pub use client::android_rustls_config;
 pub use client::{
-    InnerTubeClient, SessionSnapshot, parse_cookie_string, resolve_sapisid_value,
-    sanitize_cookie_string, sapisid_auth_header, sapisid_auth_header_at,
+    InnerTubeClient, SessionSnapshot, build_http_client, configure_http_builder,
+    parse_cookie_string, resolve_sapisid_value, sanitize_cookie_string, sapisid_auth_header,
+    sapisid_auth_header_at,
 };
-pub use error::{InnerTubeError, Result};
+pub use error::{InnerTubeError, Result, format_reqwest_error};
 pub use extractor::{
     ClientHealthTracker, NoopPoTokenProvider, PoTokenProvider, StreamResolver,
     select_best_audio_format, select_best_video_format,

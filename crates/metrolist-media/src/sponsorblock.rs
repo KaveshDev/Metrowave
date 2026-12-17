@@ -109,7 +109,7 @@ impl Default for SponsorBlockClient {
 
 impl SponsorBlockClient {
     pub fn new() -> Self {
-        let http = Client::builder()
+        let http = metrolist_innertube::configure_http_builder(Client::builder(), false)
             .timeout(Duration::from_secs(5))
             .build()
             .expect("sponsorblock http client");

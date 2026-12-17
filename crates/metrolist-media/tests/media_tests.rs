@@ -344,3 +344,57 @@ async fn live_decode_and_seek_reported_video() {
         assert!(frames_after_seek > 8_000);
     }
 }
+
+#[tokio::test]
+async fn media_error_http_preserves_reqwest_cause_chain() {
+    use std::error::Error as _;
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let client = metrolist_innertube::configure_http_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(3)),
+        true,
+    )
+    .build()
+    .unwrap();
+
+    let err = client
+        .get(format!("http://{addr}/media-http-probe"))
+        .send()
+        .await
+        .expect_err("closed loopback port must fail");
+
+    let outer = err.to_string();
+    let formatted = metrolist_innertube::format_reqwest_error(&err);
+    let mut causes = Vec::new();
+    let mut src = err.source();
+    while let Some(cause) = src {
+        causes.push(cause.to_string());
+        src = cause.source();
+    }
+    assert!(
+        !causes.is_empty(),
+        "expected underlying source cause chain on reqwest connect error: {outer}"
+    );
+
+    let media_err = metrolist_media::MediaError::from(err);
+    let msg = media_err.to_string();
+    assert!(msg.starts_with("HTTP error: "), "unexpected prefix: {msg}");
+    assert!(msg.contains(&outer), "missing outer URL error in `{msg}`");
+    assert!(
+        msg.contains(&formatted),
+        "missing full formatted cause chain `{formatted}` in `{msg}`"
+    );
+    for cause in &causes {
+        assert!(
+            msg.contains(cause),
+            "missing inner cause `{cause}` in `{msg}`"
+        );
+    }
+}

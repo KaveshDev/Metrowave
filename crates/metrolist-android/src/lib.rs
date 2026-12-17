@@ -193,16 +193,21 @@ fn parse_search_filter(raw: &str) -> Option<SearchFilter> {
 enum QueueActionReq {
     PlayList {
         songs: Vec<SongItem>,
+        #[serde(rename = "startIndex", alias = "start_index")]
         start_index: usize,
+        #[serde(rename = "sourceTitle", alias = "source_title")]
         source_title: Option<String>,
+        #[serde(rename = "playlistId", alias = "playlist_id")]
         playlist_id: Option<String>,
     },
     EnqueueNext {
         songs: Vec<SongItem>,
+        #[serde(rename = "sourceTitle", alias = "source_title")]
         source_title: Option<String>,
     },
     EnqueueEnd {
         songs: Vec<SongItem>,
+        #[serde(rename = "sourceTitle", alias = "source_title")]
         source_title: Option<String>,
     },
     JumpTo {
@@ -228,12 +233,29 @@ enum QueueActionReq {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum ListenTogetherReq {
-    CreateRoom { username: String },
-    JoinRoom { room_code: String, username: String },
+    CreateRoom {
+        username: String,
+    },
+    JoinRoom {
+        #[serde(rename = "roomCode", alias = "room_code")]
+        room_code: String,
+        username: String,
+    },
     LeaveRoom,
-    SendPlay { track_id: String, position_ms: i64 },
-    SendPause { position_ms: i64 },
-    SendSeek { position_ms: i64 },
+    SendPlay {
+        #[serde(rename = "trackId", alias = "track_id")]
+        track_id: String,
+        #[serde(rename = "positionMs", alias = "position_ms")]
+        position_ms: i64,
+    },
+    SendPause {
+        #[serde(rename = "positionMs", alias = "position_ms")]
+        position_ms: i64,
+    },
+    SendSeek {
+        #[serde(rename = "positionMs", alias = "position_ms")]
+        position_ms: i64,
+    },
     Poll,
 }
 
@@ -1603,5 +1625,32 @@ mod tests {
             Some(SearchFilter::FeaturedPlaylist)
         );
         assert_eq!(parse_search_filter("unknown"), None);
+    }
+
+    #[test]
+    fn queue_and_listen_together_reqs_accept_kotlin_camel_case() {
+        let play_json = r#"{"action":"playList","songs":[],"startIndex":0,"sourceTitle":"Search"}"#;
+        let parsed: QueueActionReq =
+            serde_json::from_str(play_json).expect("camelCase playList must deserialize");
+        match parsed {
+            QueueActionReq::PlayList {
+                start_index,
+                source_title,
+                ..
+            } => {
+                assert_eq!(start_index, 0);
+                assert_eq!(source_title.as_deref(), Some("Search"));
+            }
+            _ => panic!("expected PlayList"),
+        }
+
+        let enq_json = r#"{"action":"enqueueNext","songs":[],"sourceTitle":"Home"}"#;
+        assert!(serde_json::from_str::<QueueActionReq>(enq_json).is_ok());
+
+        let join_json = r#"{"action":"joinRoom","roomCode":"ABCD","username":"raj"}"#;
+        assert!(serde_json::from_str::<ListenTogetherReq>(join_json).is_ok());
+
+        let play_lt_json = r#"{"action":"sendPlay","trackId":"abc123","positionMs":1200}"#;
+        assert!(serde_json::from_str::<ListenTogetherReq>(play_lt_json).is_ok());
     }
 }

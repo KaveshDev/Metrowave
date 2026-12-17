@@ -524,7 +524,11 @@ fn open_decoder_for_spec(spec: &TrackLoadSpec) -> Result<AudioDecoder> {
                 .enable_all()
                 .build()
                 .map_err(|e| MediaError::Stream(e.to_string()))?;
-            let http = reqwest::Client::new();
+            let http = metrolist_innertube::build_http_client(
+                Duration::from_secs(30),
+                Duration::from_secs(10),
+                false,
+            )?;
             let (src, ext) = rt.block_on(crate::stream_source::load_hls_audio_source(
                 &http,
                 url_or_path,

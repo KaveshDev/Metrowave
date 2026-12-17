@@ -46,7 +46,11 @@ impl AudioDecoder {
                 .enable_all()
                 .build()
                 .map_err(|e| MediaError::Stream(e.to_string()))?;
-            let http = reqwest::Client::new();
+            let http = metrolist_innertube::build_http_client(
+                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(10),
+                false,
+            )?;
             let (source, hint_ext) =
                 rt.block_on(load_hls_audio_source(&http, &path.to_string_lossy(), &[]))?;
             return Self::from_media_source(source, Some(hint_ext));

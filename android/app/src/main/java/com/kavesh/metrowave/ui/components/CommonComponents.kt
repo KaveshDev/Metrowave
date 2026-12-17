@@ -1,7 +1,14 @@
 package com.kavesh.metrowave.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,11 +144,22 @@ fun MediaCarouselSection(
                 key = { "${it.itemId}_${it.itemTitle}" },
             ) { item ->
                 val isArtist = item is YTItem.Artist
+                val interactionSource = remember { MutableInteractionSource() }
+                val pressed by interactionSource.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.95f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "cardScale",
+                )
                 Column(
                     modifier = Modifier
                         .width(142.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onItemClick(item) }
+                        .clickable(interactionSource = interactionSource, indication = null) { onItemClick(item) }
                         .padding(bottom = 6.dp),
                     horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
@@ -192,15 +211,32 @@ fun SongRow(
     onAddToPlaylist: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressed by rowInteraction.collectIsPressedAsState()
+    val rowScale by animateFloatAsState(
+        targetValue = if (rowPressed) 0.985f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "rowScale",
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (isPlaying) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.background
+        },
+        animationSpec = tween(220),
+        label = "rowBg",
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .background(
-                if (isPlaying) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                else MaterialTheme.colorScheme.background,
-            )
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
+            .background(rowBg)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

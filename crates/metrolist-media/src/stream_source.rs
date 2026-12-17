@@ -377,7 +377,7 @@ impl HttpRangeMediaSource {
         known_size: Option<u64>,
         capture: Option<Arc<CacheCapture>>,
     ) -> Result<Self> {
-        let client = Client::builder()
+        let client = metrolist_innertube::configure_http_builder(Client::builder(), false)
             .timeout(std::time::Duration::from_secs(20))
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()?;
@@ -564,11 +564,12 @@ impl SabrMediaSource {
             .enable_all()
             .build()
             .map_err(|e| MediaError::Stream(e.to_string()))?;
-        let client = Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| MediaError::Stream(e.to_string()))?;
+        let client = metrolist_innertube::build_http_client(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(10),
+            false,
+        )
+        .map_err(|e| MediaError::Stream(metrolist_innertube::format_reqwest_error(&e)))?;
 
         let (session, buffer) = if let Some(pre) = prefetched {
             (pre.session, pre.initial_bytes)

@@ -2,9 +2,21 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, InnerTubeError>;
 
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut out = err.to_string();
+    let mut src = err.source();
+    while let Some(cause) = src {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        src = cause.source();
+    }
+    out
+}
+
 #[derive(Debug, Error)]
 pub enum InnerTubeError {
-    #[error("HTTP error: {0}")]
+    #[error("HTTP error: {}", format_reqwest_error(.0))]
     Http(#[from] reqwest::Error),
 
     #[error("HTTP status {status}: {message}")]

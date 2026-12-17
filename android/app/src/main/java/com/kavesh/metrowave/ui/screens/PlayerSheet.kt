@@ -1,5 +1,14 @@
 package com.kavesh.metrowave.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -196,11 +206,21 @@ fun FullPlayerOverlay(
                 }
             }
 
-            when (state.playerTabIndex) {
-                0 -> PlayerMainTab(song, state, vm, onAddToPlaylist)
-                1 -> LyricsTab(state, vm)
-                2 -> QueueTab(state, vm)
-                else -> EqualizerTab(state, vm)
+            AnimatedContent(
+                targetState = state.playerTabIndex,
+                transitionSpec = {
+                    fadeIn(tween(180, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(140)))
+                },
+                label = "playerTabTransition",
+                modifier = Modifier.weight(1f),
+            ) { tabIdx ->
+                when (tabIdx) {
+                    0 -> PlayerMainTab(song, state, vm, onAddToPlaylist)
+                    1 -> LyricsTab(state, vm)
+                    2 -> QueueTab(state, vm)
+                    else -> EqualizerTab(state, vm)
+                }
             }
         }
     }
@@ -255,6 +275,15 @@ private fun PlayerMainTab(
     val dur = state.durationMs.coerceAtLeast(1L).toFloat()
     val shownPos = if (dragging) dragPos else state.positionMs.toFloat().coerceIn(0f, dur)
 
+    val artScale by animateFloatAsState(
+        targetValue = if (state.isPlaying) 1f else 0.93f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow,
+        ),
+        label = "playerArtScale",
+    )
+
     Column(
         modifier = Modifier.fillMaxSize().padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -266,6 +295,10 @@ private fun PlayerMainTab(
             modifier = Modifier
                 .fillMaxWidth(0.84f)
                 .aspectRatio(1f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                }
                 .clip(RoundedCornerShape(18.dp)),
         )
 

@@ -155,11 +155,11 @@ struct MinterCache {
 
 impl PageBoundPoTokenProvider {
     pub fn new(runtime: Arc<dyn BotGuardJsRuntime>) -> Result<Self> {
-        let http = Client::builder()
-            .http1_only()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .build()?;
+        let http = crate::client::build_http_client(
+            Duration::from_secs(20),
+            Duration::from_secs(10),
+            true,
+        )?;
         Ok(Self {
             http,
             runtime,

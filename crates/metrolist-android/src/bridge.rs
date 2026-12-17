@@ -58,10 +58,12 @@ pub fn init_engine(
         {
             jni_rpv::Outcome::Ok(()) => {}
             jni_rpv::Outcome::Err(e) => {
-                return Err(format!("TLS platform verifier init failed: {e:?}"));
+                tracing::warn!(
+                    "TLS platform verifier init failed; continuing with webpki-roots: {e:?}"
+                );
             }
             jni_rpv::Outcome::Panic(_) => {
-                return Err("TLS platform verifier init panicked".to_string());
+                tracing::warn!("TLS platform verifier init panicked; continuing with webpki-roots");
             }
         }
     }

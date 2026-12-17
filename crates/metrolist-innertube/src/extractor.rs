@@ -206,8 +206,7 @@ pub struct StreamResolver {
 
 impl StreamResolver {
     pub fn new(innertube: InnerTubeClient, po_tokens: Option<Arc<dyn PoTokenProvider>>) -> Self {
-        let cipher_http = reqwest::Client::builder()
-            .http1_only()
+        let cipher_http = crate::client::configure_http_builder(reqwest::Client::builder(), true)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .build()
@@ -620,11 +619,11 @@ impl StreamResolver {
         if cached_js.is_some() && self.innertube.session_snapshot().visitor_data.is_some() {
             return Ok((cached_js, None));
         }
-        let watch_http = reqwest::Client::builder()
-            .http1_only()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .build()?;
+        let watch_http = crate::client::build_http_client(
+            Duration::from_secs(20),
+            Duration::from_secs(10),
+            true,
+        )?;
         let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
         let resp = watch_http
             .get(&watch_url)

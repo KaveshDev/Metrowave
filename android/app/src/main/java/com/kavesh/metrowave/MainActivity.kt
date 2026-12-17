@@ -12,6 +12,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -380,14 +389,20 @@ private fun MetrowaveRoot(state: MetrowaveUiState, vm: MetrowaveViewModel) {
                 },
                 bottomBar = {
                     Column(Modifier.navigationBarsPadding()) {
-                        if (currentTrack != null) {
-                            MiniPlayerBar(
-                                song = currentTrack,
-                                state = state,
-                                onOpenSheet = { vm.setPlayerSheetOpen(true) },
-                                onTogglePlayPause = { vm.togglePlayPause() },
-                                onSkipNext = { vm.skipNext() },
-                            )
+                        AnimatedVisibility(
+                            visible = currentTrack != null,
+                            enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+                            exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(150)),
+                        ) {
+                            if (currentTrack != null) {
+                                MiniPlayerBar(
+                                    song = currentTrack,
+                                    state = state,
+                                    onOpenSheet = { vm.setPlayerSheetOpen(true) },
+                                    onTogglePlayPause = { vm.togglePlayPause() },
+                                    onSkipNext = { vm.skipNext() },
+                                )
+                            }
                         }
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                             listOf(
@@ -408,8 +423,17 @@ private fun MetrowaveRoot(state: MetrowaveUiState, vm: MetrowaveViewModel) {
                     }
                 },
             ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    when (val dest = state.dest) {
+                AnimatedContent(
+                    targetState = state.dest,
+                    transitionSpec = {
+                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 18 })
+                            .togetherWith(fadeOut(tween(140)))
+                    },
+                    label = "screenTransition",
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                ) { dest ->
+                    when (dest) {
                         NavDest.Home -> HomeScreen(state, vm) { playlistPickerSong = it }
                         NavDest.Explore -> BrowseSectionListScreen(
                             title = "Explore",
@@ -513,13 +537,19 @@ private fun MetrowaveRoot(state: MetrowaveUiState, vm: MetrowaveViewModel) {
             }
         }
 
-        if (state.playerSheetOpen && currentTrack != null) {
-            FullPlayerOverlay(
-                song = currentTrack,
-                state = state,
-                vm = vm,
-                onAddToPlaylist = { playlistPickerSong = it },
-            )
+        AnimatedVisibility(
+            visible = state.playerSheetOpen && currentTrack != null,
+            enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(180)),
+        ) {
+            if (currentTrack != null) {
+                FullPlayerOverlay(
+                    song = currentTrack,
+                    state = state,
+                    vm = vm,
+                    onAddToPlaylist = { playlistPickerSong = it },
+                )
+            }
         }
     }
 

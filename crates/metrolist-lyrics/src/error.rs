@@ -4,7 +4,7 @@ pub type Result<T> = std::result::Result<T, LyricsError>;
 
 #[derive(Debug, Error)]
 pub enum LyricsError {
-    #[error("HTTP error: {0}")]
+    #[error("HTTP error: {}", metrolist_innertube::format_reqwest_error(.0))]
     Http(#[from] reqwest::Error),
 
     #[error("JSON parse error: {0}")]

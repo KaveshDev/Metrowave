@@ -24,7 +24,7 @@ pub enum ImportErrorKey {
 
 #[derive(Debug, Error)]
 pub enum IntegrationsError {
-    #[error("HTTP request error: {0}")]
+    #[error("HTTP request error: {}", metrolist_innertube::format_reqwest_error(.0))]
     Http(#[from] reqwest::Error),
 
     #[error("JSON serialization error: {0}")]

@@ -53,25 +53,78 @@ impl SessionSnapshot {
 #[derive(Clone)]
 pub struct InnerTubeClient {
     http: Client,
+    http1_http: Client,
     no_redirect_http: Client,
+    api_base_override: Option<String>,
     session: Arc<RwLock<SessionSnapshot>>,
+}
+
+#[cfg(target_os = "android")]
+pub fn android_rustls_config(http1_only: bool) -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("valid rustls protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    cfg.alpn_protocols = if http1_only {
+        vec![b"http/1.1".to_vec()]
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    };
+    cfg
+}
+
+pub fn configure_http_builder(
+    mut builder: reqwest::ClientBuilder,
+    http1_only: bool,
+) -> reqwest::ClientBuilder {
+    if http1_only {
+        builder = builder.http1_only();
+    }
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.tls_backend_preconfigured(android_rustls_config(http1_only));
+    }
+    builder
+}
+
+pub fn build_http_client(
+    timeout: Duration,
+    connect_timeout: Duration,
+    http1_only: bool,
+) -> std::result::Result<reqwest::Client, reqwest::Error> {
+    configure_http_builder(Client::builder(), http1_only)
+        .connect_timeout(connect_timeout)
+        .timeout(timeout)
+        .build()
 }
 
 impl InnerTubeClient {
     pub fn new(locale: YouTubeLocale) -> Result<Self> {
-        let http = Client::builder()
+        let http = configure_http_builder(Client::builder(), false)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(8)
             .build()?;
-        let no_redirect_http = Client::builder()
+        let http1_http = configure_http_builder(Client::builder(), true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(8)
+            .build()?;
+        let no_redirect_http = configure_http_builder(Client::builder(), false)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
             http,
+            http1_http,
             no_redirect_http,
+            api_base_override: None,
             session: Arc::new(RwLock::new(SessionSnapshot {
                 locale,
                 visitor_data: None,
@@ -92,6 +145,11 @@ impl InnerTubeClient {
 
     pub fn no_redirect_http(&self) -> &Client {
         &self.no_redirect_http
+    }
+
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base_override = Some(api_base.into());
+        self
     }
 
     pub fn session_snapshot(&self) -> SessionSnapshot {
@@ -158,7 +216,12 @@ impl InnerTubeClient {
     ) -> Result<Value> {
         let session = self.session_snapshot();
         let (api_base, origin, referer) = resolve_endpoints(client, endpoint);
-        let url = format!("{api_base}/{endpoint}?prettyPrint=false");
+        let base = self
+            .api_base_override
+            .as_deref()
+            .map(|b| b.trim_end_matches('/'))
+            .unwrap_or(api_base);
+        let url = format!("{base}/{endpoint}?prettyPrint=false");
 
         if let Some(obj) = body.as_object_mut()
             && !obj.contains_key("context")
@@ -198,18 +261,55 @@ impl InnerTubeClient {
         body_bytes: Vec<u8>,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
+        let mut use_http1 = false;
         let mut delay = Duration::from_millis(400);
         for attempt in 0..3 {
-            let resp = self
-                .http
+            let client = if use_http1 {
+                &self.http1_http
+            } else {
+                &self.http
+            };
+            let resp = match client
                 .post(url)
                 .headers(headers.clone())
                 .body(body_bytes.clone())
                 .send()
-                .await?;
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    if err.is_builder() || err.is_redirect() {
+                        return Err(err.into());
+                    }
+                    let retryable_transport =
+                        err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
+                    if retryable_transport && attempt < 2 {
+                        use_http1 = true;
+                        tokio::time::sleep(delay).await;
+                        delay *= 2;
+                        continue;
+                    }
+                    return Err(err.into());
+                }
+            };
             let status = resp.status();
             if status.is_success() {
-                return read_bounded_bytes(resp, max_bytes).await;
+                match read_bounded_bytes(resp, max_bytes).await {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(InnerTubeError::Http(err))
+                        if (err.is_request()
+                            || err.is_timeout()
+                            || err.is_body()
+                            || err.is_connect())
+                            && attempt < 2 =>
+                    {
+                        use_http1 = true;
+                        tokio::time::sleep(delay).await;
+                        delay *= 2;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
             let retryable = matches!(
                 status,

@@ -160,7 +160,8 @@ impl CastProxyServer {
         let streams: Arc<Mutex<HashMap<String, ProxySource>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let http = reqwest::Client::builder().build()?;
+        let http = metrolist_innertube::configure_http_builder(reqwest::Client::builder(), false)
+            .build()?;
 
         let streams_bg = Arc::clone(&streams);
         tokio::spawn(async move {

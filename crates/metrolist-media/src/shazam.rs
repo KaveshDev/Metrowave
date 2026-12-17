@@ -381,7 +381,7 @@ impl Default for ShazamRecognitionClient {
 
 impl ShazamRecognitionClient {
     pub fn new() -> Self {
-        let http = Client::builder()
+        let http = metrolist_innertube::configure_http_builder(Client::builder(), false)
             .timeout(Duration::from_secs(65))
             .connect_timeout(Duration::from_secs(15))
             .build()

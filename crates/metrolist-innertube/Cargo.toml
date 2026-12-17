@@ -26,3 +26,4 @@ reqwest = { workspace = true, features = ["native-tls", "system-proxy"] }
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true }
+webpki-roots = "1"

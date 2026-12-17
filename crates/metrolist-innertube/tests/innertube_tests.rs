@@ -967,3 +967,320 @@ async fn live_sabr_multi_turn_diagnostics() {
         }
     }
 }
+
+async fn read_http1_request(stream: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut tmp))
+            .await
+            .expect("timed out reading HTTP headers")
+            .expect("read HTTP headers");
+        assert!(n > 0, "unexpected EOF while reading HTTP headers");
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+
+    let headers_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_length = headers_str
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    while buf.len() < header_end + content_length {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut tmp))
+            .await
+            .expect("timed out reading HTTP body")
+            .expect("read HTTP body");
+        assert!(n > 0, "unexpected EOF while reading HTTP body");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+
+    headers_str
+}
+
+#[tokio::test]
+async fn format_reqwest_error_and_innertube_http_preserve_cause_chain() {
+    use std::error::Error as _;
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let client = metrolist_innertube::configure_http_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(3)),
+        true,
+    )
+    .build()
+    .unwrap();
+
+    let err = client
+        .get(format!("http://{addr}/innertube-http-probe"))
+        .send()
+        .await
+        .expect_err("closed loopback port must fail");
+
+    let outer = err.to_string();
+    let formatted = metrolist_innertube::format_reqwest_error(&err);
+    assert!(
+        formatted.contains(&outer),
+        "formatted error `{formatted}` missing outer message `{outer}`"
+    );
+    let mut causes = Vec::new();
+    let mut src = err.source();
+    while let Some(cause) = src {
+        causes.push(cause.to_string());
+        src = cause.source();
+    }
+    assert!(
+        !causes.is_empty(),
+        "expected underlying source cause chain on reqwest connect error: {outer}"
+    );
+    for cause in &causes {
+        assert!(
+            formatted.contains(cause),
+            "formatted error `{formatted}` missing cause `{cause}`"
+        );
+    }
+
+    let wrapped = metrolist_innertube::InnerTubeError::from(err);
+    let display = wrapped.to_string();
+    assert_eq!(display, format!("HTTP error: {formatted}"));
+}
+
+#[test]
+fn client_and_http_builders_succeed_without_default_crypto_provider() {
+    use std::time::Duration;
+
+    // Deliberately avoid calling rustls::crypto::CryptoProvider::install_default()
+    // so Android-style builder configuration is exercised without global provider state.
+    let _client = InnerTubeClient::new(YouTubeLocale::resolve("US", "en")).unwrap();
+    let _h2 = metrolist_innertube::configure_http_builder(reqwest::Client::builder(), false)
+        .build()
+        .unwrap();
+    let _h1 = metrolist_innertube::configure_http_builder(reqwest::Client::builder(), true)
+        .build()
+        .unwrap();
+    let _built_h2 = metrolist_innertube::build_http_client(
+        Duration::from_secs(5),
+        Duration::from_secs(2),
+        false,
+    )
+    .unwrap();
+    let _built_h1 = metrolist_innertube::build_http_client(
+        Duration::from_secs(5),
+        Duration::from_secs(2),
+        true,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn no_redirect_http_refuses_302_redirect() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let _req = read_http1_request(&mut stream).await;
+        let resp = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{addr}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(resp.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+
+    let client = InnerTubeClient::new(YouTubeLocale::resolve("US", "en")).unwrap();
+    let resp = client
+        .no_redirect_http()
+        .get(format!("http://{addr}/start"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("http://{addr}/redirected").as_str())
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn post_endpoint_retries_connection_drop_with_http1_fallback() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = attempts.clone();
+
+    let server = tokio::spawn(async move {
+        // Attempt 0: read request then drop connection abruptly without a response.
+        let (mut stream0, _) = listener.accept().await.unwrap();
+        attempts_srv.fetch_add(1, Ordering::SeqCst);
+        let _req0 = read_http1_request(&mut stream0).await;
+        drop(stream0);
+
+        // Attempt 1: succeed with HTTP/1.1 200 JSON.
+        let (mut stream1, _) = listener.accept().await.unwrap();
+        attempts_srv.fetch_add(1, Ordering::SeqCst);
+        let req1 = read_http1_request(&mut stream1).await;
+        assert!(
+            req1.starts_with("POST /youtubei/v1/browse?prettyPrint=false HTTP/1.1"),
+            "unexpected request line: {req1}"
+        );
+        let body = r#"{"contents":{"recoveredViaFallback":true}}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream1.write_all(resp.as_bytes()).await.unwrap();
+        stream1.shutdown().await.unwrap();
+    });
+
+    let client = InnerTubeClient::new(YouTubeLocale::resolve("US", "en"))
+        .unwrap()
+        .with_api_base(format!("http://{addr}/youtubei/v1"));
+    let val = client
+        .browse(
+            &metrolist_innertube::YouTubeClient::WEB_REMIX,
+            Some("FEmusic_home"),
+            None,
+            None,
+            false,
+        )
+        .await
+        .expect("attempt 1 fallback should succeed after attempt 0 connection drop");
+
+    assert_eq!(
+        val["contents"]["recoveredViaFallback"],
+        serde_json::json!(true)
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn post_endpoint_retries_503_then_succeeds_on_200() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = attempts.clone();
+
+    let server = tokio::spawn(async move {
+        // Attempt 0: HTTP 503 Service Unavailable.
+        let (mut stream0, _) = listener.accept().await.unwrap();
+        attempts_srv.fetch_add(1, Ordering::SeqCst);
+        let _req0 = read_http1_request(&mut stream0).await;
+        let err_body = "unavailable";
+        let resp0 = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        );
+        stream0.write_all(resp0.as_bytes()).await.unwrap();
+        stream0.shutdown().await.unwrap();
+
+        // Attempt 1: HTTP 200 OK JSON.
+        let (mut stream1, _) = listener.accept().await.unwrap();
+        attempts_srv.fetch_add(1, Ordering::SeqCst);
+        let req1 = read_http1_request(&mut stream1).await;
+        assert!(
+            req1.starts_with("POST /youtubei/v1/browse?prettyPrint=false HTTP/1.1"),
+            "unexpected request line: {req1}"
+        );
+        let ok_body = r#"{"status":"ok_after_503"}"#;
+        let resp1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            ok_body.len(),
+            ok_body
+        );
+        stream1.write_all(resp1.as_bytes()).await.unwrap();
+        stream1.shutdown().await.unwrap();
+    });
+
+    let client = InnerTubeClient::new(YouTubeLocale::resolve("US", "en"))
+        .unwrap()
+        .with_api_base(format!("http://{addr}/youtubei/v1"));
+    let val = client
+        .post_endpoint(
+            &metrolist_innertube::YouTubeClient::WEB_REMIX,
+            "browse",
+            serde_json::json!({ "browseId": "FEmusic_home" }),
+            false,
+            false,
+            &[],
+            1024 * 1024,
+        )
+        .await
+        .expect("503 followed by 200 must succeed via retry");
+
+    assert_eq!(val["status"], serde_json::json!("ok_after_503"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn post_endpoint_fails_immediately_on_non_retryable_builder_error() {
+    use std::time::{Duration, Instant};
+
+    let client = InnerTubeClient::new(YouTubeLocale::resolve("US", "en"))
+        .unwrap()
+        .with_api_base("http://[::1");
+
+    let t0 = Instant::now();
+    let err = client
+        .browse(
+            &metrolist_innertube::YouTubeClient::WEB_REMIX,
+            Some("FEmusic_home"),
+            None,
+            None,
+            false,
+        )
+        .await
+        .expect_err("malformed URL must fail with builder error");
+
+    // Retry backoff starts at 400ms; builder errors must fail immediately without sleeping.
+    assert!(
+        t0.elapsed() < Duration::from_millis(350),
+        "builder error should not retry/sleep, elapsed={:?}",
+        t0.elapsed()
+    );
+    assert!(
+        matches!(err, metrolist_innertube::InnerTubeError::Http(ref e) if e.is_builder()),
+        "expected InnerTubeError::Http with is_builder() == true, got: {err}"
+    );
+}
